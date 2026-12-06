@@ -47,6 +47,24 @@ interface InternalAircraft extends AircraftState {
   elapsedParkedSec: number;
   pushbackTarget?: TaxiNode;
   hasEmittedTouchdown: boolean;
+  taxiWaitSec?: number;
+  deadlockBypassSec?: number;
+}
+
+function taxiPhasePriority(phase: AircraftState['phase']): number {
+  switch (phase) {
+    case 'TAKEOFF':
+    case 'LINEUP':
+    case 'HOLD_SHORT':
+      return 3;
+    case 'TAXI_OUT':
+      return 2;
+    case 'TAXI_IN':
+      return 1;
+    case 'PUSHBACK':
+    default:
+      return 0;
+  }
 }
 
 function normAngle(deg: number): number {
@@ -987,17 +1005,77 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     const rad = (self.heading * Math.PI) / 180;
     const fx = Math.sin(rad);
     const fy = Math.cos(rad);
+    const pSelf = taxiPhasePriority(self.phase);
+
     for (const other of this.aircraft) {
       if (other.id === self.id) continue;
-      if (other.phase === 'APPROACH' || other.phase === 'CLIMB_OUT') continue;
+      if (other.phase === 'APPROACH' || other.phase === 'CLIMB_OUT' || other.phase === 'PARKED') {
+        continue;
+      }
+
       const dx = other.x - self.x;
       const dy = other.y - self.y;
       const dist = Math.hypot(dx, dy);
       if (dist > minGapM || dist < 1) continue;
+
       const forwardDot = (dx * fx + dy * fy) / dist;
-      if (forwardDot > 0.45) return true;
+      const otherRad = (other.heading * Math.PI) / 180;
+      const headingDot = fx * Math.sin(otherRad) + fy * Math.cos(otherRad);
+
+      // Same-direction car-following within a tight lane cone (~±38 deg)
+      if (headingDot > 0.65) {
+        if (forwardDot > 0.78) return true;
+        continue;
+      }
+
+      // Crossing / T-junction / head-on conflict arbitration
+      if (dist > 76 || forwardDot <= 0.55) continue;
+
+      if (
+        other.phase === 'HOLD_SHORT' ||
+        other.phase === 'LINEUP' ||
+        other.phase === 'TAKEOFF' ||
+        other.phase === 'LANDING_ROLL' ||
+        other.phase === 'PUSHBACK'
+      ) {
+        if (dist < 68 && forwardDot > 0.72) return true;
+        continue;
+      }
+
+      const pOther = taxiPhasePriority(other.phase);
+      const selfHasRightOfWay = pSelf > pOther || (pSelf === pOther && self.id < other.id);
+      if (!selfHasRightOfWay) {
+        return true;
+      }
     }
     return false;
+  }
+
+  private resolveTaxiDesiredSpeed(
+    ac: InternalAircraft,
+    baseTaxiSpeedMs: number,
+    distToWaypoint: number,
+    dt: number,
+  ): number {
+    if ((ac.deadlockBypassSec ?? 0) > 0) {
+      ac.deadlockBypassSec = Math.max(0, (ac.deadlockBypassSec ?? 0) - dt);
+      ac.taxiWaitSec = 0;
+      return Math.min(baseTaxiSpeedMs * 0.85, 8);
+    }
+
+    const blocked = this.hasTrafficAhead(ac, 82);
+    if (blocked) {
+      ac.taxiWaitSec = (ac.taxiWaitSec ?? 0) + dt;
+      if (ac.taxiWaitSec >= 6) {
+        ac.deadlockBypassSec = 3.5;
+        ac.taxiWaitSec = 0;
+        return Math.min(baseTaxiSpeedMs * 0.85, 8);
+      }
+      return 0;
+    }
+
+    ac.taxiWaitSec = 0;
+    return Math.min(baseTaxiSpeedMs, distToWaypoint < 50 ? 6.5 : baseTaxiSpeedMs);
   }
 
   private isTakeoffRunwayOccupied(excludeId: string): boolean {
@@ -1116,6 +1194,8 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
             ac.heading = ac.targetGate.parkedHeading;
             ac.speedMs = 0;
             ac.speedKt = 0;
+            ac.taxiWaitSec = 0;
+            ac.deadlockBypassSec = 0;
             ac.hasJetbridge = !ac.targetGate.isRemote;
             ac.jetbridgeExtend = 0;
             ac.elapsedParkedSec = 0;
@@ -1129,7 +1209,6 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
             break;
           }
 
-          const blocked = this.hasTrafficAhead(ac, 95);
           const target = ac.routeQueue[0];
           const dx = target.x - ac.x;
           const dy = target.y - ac.y;
@@ -1140,7 +1219,7 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
             break;
           }
 
-          const desiredSpeed = blocked ? 0 : Math.min(spec.taxiSpeedMs, dist < 50 ? 6.5 : spec.taxiSpeedMs);
+          const desiredSpeed = this.resolveTaxiDesiredSpeed(ac, spec.taxiSpeedMs, dist, dt);
           ac.speedMs += (desiredSpeed - ac.speedMs) * Math.min(1, dt * 4);
           ac.speedKt = Math.round(ac.speedMs * 1.9438);
           const targetHdg = headingToPoint(ac.x, ac.y, target.x, target.y);
@@ -1231,6 +1310,8 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
             ac.phase = 'HOLD_SHORT';
             ac.speedMs = 0;
             ac.speedKt = 0;
+            ac.taxiWaitSec = 0;
+            ac.deadlockBypassSec = 0;
             break;
           }
           const target = ac.routeQueue[0];
@@ -1242,6 +1323,8 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
             ac.phase = 'HOLD_SHORT';
             ac.speedMs = 0;
             ac.speedKt = 0;
+            ac.taxiWaitSec = 0;
+            ac.deadlockBypassSec = 0;
             break;
           }
 
@@ -1250,8 +1333,7 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
             break;
           }
 
-          const blocked = this.hasTrafficAhead(ac, 95);
-          const desiredSpeed = blocked ? 0 : Math.min(spec.taxiSpeedMs, dist < 50 ? 6.5 : spec.taxiSpeedMs);
+          const desiredSpeed = this.resolveTaxiDesiredSpeed(ac, spec.taxiSpeedMs, dist, dt);
           ac.speedMs += (desiredSpeed - ac.speedMs) * Math.min(1, dt * 4);
           ac.speedKt = Math.round(ac.speedMs * 1.9438);
           const targetHdg = headingToPoint(ac.x, ac.y, target.x, target.y);
