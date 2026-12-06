@@ -204,6 +204,7 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
 
   private liveVariFlightRecords: VariFlightRecord[] = [];
   private liveRecordById = new Map<string, VariFlightRecord>();
+  private fidsDataVersion = 0;
 
   private onDispatchCallback?: (entry: DispatchLogEntry) => void;
   private onTakeoffCallback?: (ac: AircraftState) => void;
@@ -256,12 +257,22 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     return this.liveVariFlightRecords.length > 0;
   }
 
+  /** Bumped whenever the FIDS source data changes, used to memoise getFidsRows(). */
+  public getFidsDataVersion(): number {
+    return this.fidsDataVersion;
+  }
+
+  private bumpFidsDataVersion(): void {
+    this.fidsDataVersion += 1;
+  }
+
   public clearVariFlightFlights(): void {
     this.liveVariFlightRecords = [];
     this.liveRecordById.clear();
     this.aircraft = [];
     this.particles = [];
     this.dispatchLogs = [];
+    this.bumpFidsDataVersion();
     this.seedInitialState();
   }
 
@@ -271,6 +282,7 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     this.aircraft = [];
     this.particles = [];
     this.dispatchLogs = [];
+    this.bumpFidsDataVersion();
 
     const nowMs = Date.now();
     const withTime = records.map((rec, idx) => {
@@ -456,6 +468,34 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
 
     const fallback = GATES.filter((g) => g.terminal === rec.terminal && !occupied.has(g.id));
     return fallback[0] ?? null;
+  }
+
+  /**
+   * A live arrival that turns around keeps operating as the same tail's next
+   * scheduled departure. Look that leg up so the info card never shows SHA→SHA.
+   */
+  private findNextLiveDeparture(ac: InternalAircraft): VariFlightRecord | null {
+    const tail = ac.registration.trim().toUpperCase();
+    if (!tail) return null;
+    const arrRec = ac.scheduleId ? this.liveRecordById.get(ac.scheduleId) : undefined;
+    const arrMs = arrRec ? parseShanghaiDateMs(arrRec.planTime) : null;
+    // Without a usable arrival timestamp, any DEP would be a guess: stay on TBA.
+    if (arrMs === null) return null;
+    const activeIds = new Set(
+      this.aircraft.map((a) => a.scheduleId).filter((sid): sid is string => Boolean(sid)),
+    );
+    let best: { rec: VariFlightRecord; ms: number } | null = null;
+    for (const [sid, rec] of this.liveRecordById.entries()) {
+      if (rec.direction !== 'DEP') continue;
+      if (rec.registration.trim().toUpperCase() !== tail) continue;
+      // Already airborne/arrived, or already spawned as its own aircraft: not a turnaround leg
+      if (activeIds.has(sid)) continue;
+      if (/取消|起飞|已飞|到达|落地/.test(`${rec.flightState} ${rec.boardState}`)) continue;
+      const ms = parseShanghaiDateMs(rec.planTime);
+      if (ms === null || ms < arrMs) continue;
+      if (!best || ms < best.ms) best = { rec, ms };
+    }
+    return best?.rec ?? null;
   }
 
   private buildAircraftFromVariFlight(
@@ -1314,9 +1354,20 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
                 ac.callsign = `${ac.airline.icao}${num}`;
               }
             } else if (ac.isLiveVariFlight && ac.destIata === 'SHA') {
-              // Real arrival turned around: keep parked or depart as next scheduled DEP
+              // Real arrival turned around: it now operates the same tail's next DEP
               ac.originIata = 'SHA';
               ac.originCity = '上海虹桥';
+              const nextDep = this.findNextLiveDeparture(ac);
+              if (nextDep) {
+                ac.destIata = nextDep.arrCode || 'TBA';
+                ac.destCity = nextDep.arrCity || '过站/待放行';
+                ac.flightNumber = nextDep.flightNumber;
+                const nextNum = nextDep.flightNumber.replace(/^[A-Z0-9]{2}/, '');
+                ac.callsign = `${findAirlineByIata(nextDep.airlineIata).icao}${nextNum}`;
+              } else {
+                ac.destIata = 'TBA';
+                ac.destCity = '过站/待放行';
+              }
             }
             ac.hasJetbridge = false;
             ac.jetbridgeExtend = 0;
@@ -1326,7 +1377,7 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
               ac.isC919Special ? 'C919' : 'TAXI',
               ac.id,
               `${ac.flightNumber} 牵引车从 ${ac.terminal}-${ac.gateId} 顶推`,
-              `目的地：${ac.destCity} (${ac.destIata})`,
+              ac.destIata === 'TBA' ? '过站待放行' : `目的地：${ac.destCity} (${ac.destIata})`,
             );
           }
           break;
@@ -1430,7 +1481,9 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
                 ac.isC919Special ? 'C919' : 'TAKEOFF',
                 ac.id,
                 `${ac.flightNumber} 跑道 ${tkSpec.rwyLabel} 离场起飞`,
-                `${ac.model} (${ac.registration}) 飞往 ${ac.destCity} ${ac.destIata}`,
+                `${ac.model} (${ac.registration}) ${
+                  ac.destIata === 'TBA' ? '过站待放行' : `飞往 ${ac.destCity} ${ac.destIata}`
+                }`,
               );
             }
           }

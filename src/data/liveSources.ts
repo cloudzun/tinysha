@@ -69,6 +69,7 @@ export class LiveSourceManager {
   private variFlightDate = '';
   private variFlightCached = false;
   private variFlightIsSample = false;
+  private variFlightIsStale = false;
   private status: ConnectionStatus = 'idle';
   private statusMessage = '准备同步飞常准虹桥实况...';
   private pollTimer: number | null = null;
@@ -109,6 +110,7 @@ export class LiveSourceManager {
     variFlightDate: string;
     variFlightCached: boolean;
     variFlightIsSample: boolean;
+    variFlightIsStale: boolean;
   } {
     return {
       status: this.status,
@@ -119,6 +121,7 @@ export class LiveSourceManager {
       variFlightDate: this.variFlightDate,
       variFlightCached: this.variFlightCached,
       variFlightIsSample: this.variFlightIsSample,
+      variFlightIsStale: this.variFlightIsStale,
     };
   }
 
@@ -145,6 +148,7 @@ export class LiveSourceManager {
       this.variFlightDate = res.date;
       this.variFlightCached = res.cached;
       this.variFlightIsSample = Boolean(res.isSampleFixture || res.source === 'sample');
+      this.variFlightIsStale = Boolean(res.isStaleDate);
       this.status = this.variFlightIsSample ? 'demo' : 'connected';
       this.lastPollTime = new Date(res.fetchedAt).toLocaleTimeString('zh-CN', {
         timeZone: 'Asia/Shanghai',
@@ -152,9 +156,11 @@ export class LiveSourceManager {
       });
       this.statusMessage = this.variFlightIsSample
         ? `教学样本快照 (${res.date} · ${res.count}班 · ¥0 免Key)`
-        : res.cached
-          ? `本地快照复用 (${res.date} · ${res.count}班 · ¥0)`
-          : `今日刚同步 ${res.date} 实况 (${res.count}班)`;
+        : this.variFlightIsStale
+          ? `非今日缓存快照 (${res.date} · ${res.count}班 · ¥0)`
+          : res.cached
+            ? `本地快照复用 (${res.date} · ${res.count}班 · ¥0)`
+            : `今日刚同步 ${res.date} 实况 (${res.count}班)`;
       this.onVariFlightLoaded?.(res.flights, res.cached, res.date, this.variFlightIsSample);
     } catch (err) {
       this.status = 'error';

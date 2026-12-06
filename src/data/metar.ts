@@ -21,9 +21,14 @@ export interface MetarData {
 
 function parseCondition(rawOb: string, cover: string): WeatherCondition {
   const upper = rawOb.toUpperCase();
-  if (/\bTS|\bVCTS|\+RA/.test(upper)) return 'STORM';
-  if (/\bRA|\bDZ|\bSHRA|-RA/.test(upper)) return 'RAIN';
-  if (/\bFG|\bBR|\bHZ/.test(upper)) return 'MIST';
+  // Only the observation body describes current weather: BECMG/TEMPO/NOSIG/RMK
+  // are trend/remark groups (e.g. "BECMG TL1110 ... TSRA") and must not be read
+  // as present weather, otherwise a sunny day renders as a thunderstorm.
+  const trendIdx = upper.search(/\b(?:BECMG|TEMPO|NOSIG|RMK)\b/);
+  const observed = trendIdx >= 0 ? upper.slice(0, trendIdx) : upper;
+  if (/\bTS|\bVCTS|\+RA/.test(observed)) return 'STORM';
+  if (/\bRA|\bDZ|\bSHRA|-RA/.test(observed)) return 'RAIN';
+  if (/\bFG|\bBR|\bHZ/.test(observed)) return 'MIST';
   if (cover === 'BKN' || cover === 'OVC') return 'CLOUDY';
   return 'CLEAR';
 }

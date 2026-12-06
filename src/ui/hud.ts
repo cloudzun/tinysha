@@ -19,6 +19,7 @@ export interface HudActions {
   onToggleFlow: () => void;
   onSelectTarget: (targetId: string) => void;
   onSelectFidsFlight: (row: FidsFlightRow) => void;
+  onFidsOpen: () => FidsFlightRow[];
   onToggleFollow: (entityId: string) => void;
   onCloseInspector: () => void;
   onFocusEgg: (eggId: string) => void;
@@ -57,6 +58,7 @@ export interface HudState {
     variFlightDate: string;
     variFlightCached: boolean;
     variFlightIsSample: boolean;
+    variFlightIsStale: boolean;
   };
 }
 
@@ -96,6 +98,7 @@ export class TinyShaHud {
   private eggCountEl!: HTMLElement;
   private fidsPanelEl!: HTMLElement;
   private fidsTitleEl!: HTMLElement;
+  private fidsHintEl!: HTMLElement;
   private fidsTbodyEl!: HTMLElement;
   private dsPanelEl!: HTMLElement;
   private dsStatusEl!: HTMLElement;
@@ -191,6 +194,7 @@ export class TinyShaHud {
           </div>
           <input class="fids-input" id="fids-search" type="text" placeholder="搜索航班 / 城市 / 机型 / 登机口..." />
         </div>
+        <div class="muted" id="fids-hint" style="font-size:10.5px;margin:0 0 4px 2px;"></div>
         <div class="fids-table-wrap">
           <table class="fids-table">
             <thead>
@@ -280,6 +284,7 @@ export class TinyShaHud {
     this.eggCountEl = this.root.querySelector('#egg-count')!;
     this.fidsPanelEl = this.root.querySelector('#fids-panel')!;
     this.fidsTitleEl = this.root.querySelector('#fids-title')!;
+    this.fidsHintEl = this.root.querySelector('#fids-hint')!;
     this.fidsTbodyEl = this.root.querySelector('#fids-tbody')!;
     this.dsPanelEl = this.root.querySelector('#ds-panel')!;
     this.dsStatusEl = this.root.querySelector('#ds-status-line')!;
@@ -338,7 +343,11 @@ export class TinyShaHud {
       closeAllPopovers();
       this.fidsOpen = next;
       this.fidsPanelEl.classList.toggle('hidden', !next);
-      if (next) this.renderFidsTable();
+      if (next) {
+        // Compute rows immediately on open so the board never flashes "0 / 共 0 班"
+        this.lastFidsRows = this.actions.onFidsOpen();
+        this.renderFidsTable();
+      }
     });
     this.root.querySelector('#btn-close-fids')!.addEventListener('click', () => {
       this.fidsOpen = false;
@@ -422,6 +431,10 @@ export class TinyShaHud {
     });
   }
 
+  public isFidsOpen(): boolean {
+    return this.fidsOpen;
+  }
+
   public showToast(message: string): void {
     this.toastEl.textContent = message;
     this.toastEl.classList.remove('hidden');
@@ -447,6 +460,11 @@ export class TinyShaHud {
         (r.specialLabel ?? '').toLowerCase().includes(q)
       );
     });
+
+    this.fidsHintEl.textContent =
+      filtered.length > 120
+        ? `显示前 120 / 共 ${filtered.length} 班（全量 ${this.lastFidsRows.length} 班）`
+        : `显示 ${filtered.length} / 共 ${this.lastFidsRows.length} 班`;
 
     this.fidsTbodyEl.innerHTML = filtered
       .slice(0, 120)
@@ -513,29 +531,38 @@ export class TinyShaHud {
     const mode: DataSourceMode = state.dataSourceConfig.mode;
     const isVfLoaded = mode === 'variflight' && state.hasVariFlightSchedule;
     const isVfSample = isVfLoaded && state.dataSourceStatus.variFlightIsSample;
+    const isVfStale = isVfLoaded && !isVfSample && state.dataSourceStatus.variFlightIsStale;
     this.sourceBadgeEl.textContent = isVfSample
       ? `教学样本(${state.dataSourceStatus.variFlightCount}班)`
-      : isVfLoaded
-        ? `飞常准实况(${state.dataSourceStatus.variFlightCount}班)`
-        : mode === 'variflight'
-          ? state.dataSourceStatus.status === 'error'
-            ? '离线仿真'
-            : '同步飞常准...'
-          : mode === 'sim'
-            ? '本地仿真'
-            : mode === 'readsb_demo'
-              ? 'ADS-B示例'
-              : mode === 'readsb'
-                ? 'RTL-SDR'
-                : 'FR24';
+      : isVfStale
+        ? `缓存样本(${state.dataSourceStatus.variFlightDate})`
+        : isVfLoaded
+          ? `飞常准实况(${state.dataSourceStatus.variFlightCount}班)`
+          : mode === 'variflight'
+            ? state.dataSourceStatus.status === 'error'
+              ? '离线仿真'
+              : '同步飞常准...'
+            : mode === 'sim'
+              ? '本地仿真'
+              : mode === 'readsb_demo'
+                ? 'ADS-B示例'
+                : mode === 'readsb'
+                  ? 'RTL-SDR'
+                  : 'FR24';
     this.sourceBadgeEl.className = `source-badge ${
-      mode === 'readsb_demo' || isVfSample ? 'demo' : (isVfLoaded && !isVfSample) || mode === 'readsb' || mode === 'fr24' ? 'live' : ''
+      mode === 'readsb_demo' || isVfSample || isVfStale
+        ? 'demo'
+        : (isVfLoaded && !isVfSample) || mode === 'readsb' || mode === 'fr24'
+          ? 'live'
+          : ''
     }`;
 
     this.fidsTitleEl.textContent = state.hasVariFlightSchedule
       ? isVfSample
-        ? `上海虹桥国际机场 · 进出港航显大屏 (教学样本快照 ${state.dataSourceStatus.variFlightDate} · ${state.fidsRows.length}班)`
-        : `上海虹桥国际机场 · 今日真实进出港航显 (${state.dataSourceStatus.variFlightDate} 飞常准实况 · ${state.fidsRows.length}班)`
+        ? `上海虹桥国际机场 · 进出港航显大屏 (教学样本快照 ${state.dataSourceStatus.variFlightDate} · ${state.dataSourceStatus.variFlightCount}班)`
+        : isVfStale
+          ? `上海虹桥国际机场 · 进出港航显大屏 (非今日缓存 ${state.dataSourceStatus.variFlightDate} · ${state.dataSourceStatus.variFlightCount}班)`
+          : `上海虹桥国际机场 · 今日真实进出港航显 (${state.dataSourceStatus.variFlightDate} 飞常准实况 · ${state.dataSourceStatus.variFlightCount}班)`
       : '上海虹桥国际机场 · 进出港航显大屏 (本地仿真班表)';
 
     this.dsStatusEl.textContent = `状态：${state.dataSourceStatus.message}${
@@ -597,8 +624,9 @@ export class TinyShaHud {
     soundBtn.classList.toggle('active', state.soundEnabled);
     soundBtn.textContent = state.soundEnabled ? '音效:开' : '音效:关';
 
+    const rowsChanged = state.fidsRows !== this.lastFidsRows;
     this.lastFidsRows = state.fidsRows;
-    if (this.fidsOpen) {
+    if (this.fidsOpen && rowsChanged) {
       this.renderFidsTable();
     }
 

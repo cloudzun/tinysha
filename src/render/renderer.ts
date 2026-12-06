@@ -973,22 +973,36 @@ export class HongqiaoRenderer {
     ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
     ctx.textBaseline = 'middle';
 
-    // Landmark labels
-    const landmarks = [
-      { label: '上海虹桥站 · 12站台', x: -1690, y: -220 },
-      { label: '虹桥 T2 航站楼', x: -925, y: -220 },
-      { label: '虹桥 T1 航站楼', x: 785, y: -200 },
-      { label: '公务机基地 FBO', x: -900, y: -1310 },
-      { label: '36L / 18R', x: -275, y: 1310 },
-      { label: '36R / 18L', x: 19, y: 1510 },
-    ];
-    for (const lm of landmarks) {
-      const sp = this.worldToScreen(lm.x, lm.y);
-      this.drawPill(ctx, sp.x, sp.y, lm.label, palette.pillBg, palette.pillBorder, palette.labelText);
-    }
+    // Cheap 1-pass label collision rejection: keep labels readable on busy aprons
+    // by dropping a tag when its pill would overlap one already drawn.
+    const placed: { x: number; y: number; w: number; h: number }[] = [];
+    const tryPill = (
+      cx: number,
+      cy: number,
+      text: string,
+      bg: string,
+      border: string,
+      fg: string,
+    ): boolean => {
+      const w = ctx.measureText(text).width + 14;
+      const rect = { x: cx - w / 2, y: cy - 9, w, h: 18 };
+      for (const p of placed) {
+        if (rect.x < p.x + p.w + 2 && p.x < rect.x + rect.w + 2 && rect.y < p.y + p.h + 2 && p.y < rect.y + rect.h + 2) {
+          return false;
+        }
+      }
+      placed.push(rect);
+      this.drawPill(ctx, cx, cy, text, bg, border, fg);
+      return true;
+    };
 
+    // Aircraft tags first (selected/special liveries win collisions), then HSR,
+    // then landmark labels are drawn last so they never squeeze out live entities.
     // Aircraft tags (always show special liveries, selected, and active moving planes when zoomed reasonably)
-    for (const ac of aircraft) {
+    const tagPriority = (ac: AircraftState): number =>
+      ac.id === opts.selectedEntityId ? 0 : ac.isC919Special || ac.specialLivery ? 1 : 2;
+    const tagOrder = [...aircraft].sort((a, b) => tagPriority(a) - tagPriority(b));
+    for (const ac of tagOrder) {
       const isSpecial = ac.isC919Special || Boolean(ac.specialLivery);
       if (ac.phase === 'PARKED' && !isSpecial && ac.id !== opts.selectedEntityId && this.camera.zoom < 0.65) {
         continue;
@@ -1022,7 +1036,7 @@ export class HongqiaoRenderer {
                     ? 'rgba(245, 158, 11, 0.92)'
                     : palette.pillBg;
       const fg = isSpecial || ac.id === opts.selectedEntityId ? '#FFFFFF' : palette.labelText;
-      this.drawPill(ctx, sp.x, sp.y - 20, tag, bg, palette.pillBorder, fg);
+      tryPill(sp.x, sp.y - 20, tag, bg, palette.pillBorder, fg);
     }
 
     // HSR train tags when zoomed in or selected
@@ -1031,8 +1045,7 @@ export class HongqiaoRenderer {
         if (tr.id !== opts.selectedEntityId && this.camera.zoom < 0.55 && tr.status === 'BOARDING') continue;
         const sp = this.worldToScreen(tr.x, tr.y);
         const label = `${tr.trainNo} ${tr.speedKmh > 0 ? Math.round(tr.speedKmh) + 'km/h' : tr.platform}`;
-        this.drawPill(
-          ctx,
+        tryPill(
           sp.x,
           sp.y - 18,
           label,
@@ -1041,6 +1054,20 @@ export class HongqiaoRenderer {
           '#FFFFFF',
         );
       }
+    }
+
+    // Landmark labels last: lowest priority for collision rejection
+    const landmarks = [
+      { label: '上海虹桥站 · 12站台', x: -1690, y: -220 },
+      { label: '虹桥 T2 航站楼', x: -925, y: -220 },
+      { label: '虹桥 T1 航站楼', x: 785, y: -200 },
+      { label: '公务机基地 FBO', x: -900, y: -1310 },
+      { label: '36L / 18R', x: -275, y: 1310 },
+      { label: '36R / 18L', x: 19, y: 1510 },
+    ];
+    for (const lm of landmarks) {
+      const sp = this.worldToScreen(lm.x, lm.y);
+      tryPill(sp.x, sp.y, lm.label, palette.pillBg, palette.pillBorder, palette.labelText);
     }
 
     ctx.restore();

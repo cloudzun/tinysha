@@ -8,6 +8,7 @@ import { HongqiaoRenderer, type PickedEntity } from './render/renderer';
 import type { TimeOfDayMode } from './render/theme';
 import { HongqiaoFlightSimulator } from './sim/flightSim';
 import { HongqiaoTransitSimulator } from './sim/transitSim';
+import type { FidsFlightRow } from './data/schedule';
 import { TinyShaHud } from './ui/hud';
 import { ARP_LAT, ARP_LON, CAMERA_PRESETS, EASTER_EGGS } from './world/hongqiaoMap';
 
@@ -158,6 +159,7 @@ const hud = new TinyShaHud(
         hud.showToast(`机位繁忙，${row.flightNumber} 正在排队等待放行`);
       }
     },
+    onFidsOpen: () => visibleFidsRows(true),
     onToggleFollow: (entityId) => {
       if (renderer.camera.followEntityId === entityId) {
         renderer.camera.followEntityId = null;
@@ -252,7 +254,7 @@ const hud = new TinyShaHud(
     dispatchLogs: flightSim.getDispatchLogs(),
     aircraftCount: activeAircraftList().length,
     hsrCount: transitSim.hsrTrains.length,
-    fidsRows: flightSim.getFidsRows(),
+    fidsRows: [],
     hasVariFlightSchedule: flightSim.hasVariFlightSchedule(),
     lastTailGps,
     gpsLoadingId,
@@ -344,6 +346,23 @@ canvas.addEventListener(
   { passive: false },
 );
 
+let simClockSec = 0;
+let fidsCache: { key: string; rows: FidsFlightRow[] } | null = null;
+
+/**
+ * FIDS rows are expensive with a full 777-flight snapshot (~60ms), so only
+ * compute them while the board is visible and memoise per simulated second +
+ * source-data version.
+ */
+function visibleFidsRows(force = false): FidsFlightRow[] {
+  if (!force && !hud.isFidsOpen()) return fidsCache?.rows ?? [];
+  const key = `${Math.floor(simClockSec)}:${flightSim.getFidsDataVersion()}`;
+  if (!force && fidsCache && fidsCache.key === key) return fidsCache.rows;
+  const rows = flightSim.getFidsRows();
+  fidsCache = { key, rows };
+  return rows;
+}
+
 async function refreshMetar(): Promise<void> {
   metar = await fetchZsssMetar();
   if (!manualFlowOverride) {
@@ -360,6 +379,7 @@ function tick(now: number): void {
   const realDt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
   const simDt = realDt * simSpeed;
+  simClockSec += simDt;
 
   if (liveSources.isSimDriven()) {
     flightSim.update(simDt);
@@ -411,7 +431,7 @@ function tick(now: number): void {
       dispatchLogs: flightSim.getDispatchLogs(),
       aircraftCount: aircraft.length,
       hsrCount: transitSim.hsrTrains.length,
-      fidsRows: flightSim.getFidsRows(),
+      fidsRows: visibleFidsRows(),
       hasVariFlightSchedule: flightSim.hasVariFlightSchedule(),
       lastTailGps,
       gpsLoadingId,
