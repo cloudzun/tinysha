@@ -59,6 +59,21 @@ npm run dev
 npm run build
 ```
 
+### 5. 部署到 Cloudflare Pages（推荐线上托管方式）
+本项目已内置静态回退与 Cloudflare Pages Functions 实时气象代理：
+- 线上演示版默认自动加载内置 **777 班真实虹桥教学快照**（`dist/data/sample-sha-flights.json`，¥0 扣费，不暴露任何个人 API Key）；
+- [functions/api/metar.ts](./functions/api/metar.ts) 会自动作为边缘函数生效，为线上版提供实时 `ZSSS` METAR 天气与跑道风向切换。
+
+在 Cloudflare Dashboard → **Workers & Pages** → **Create** → **Pages** → **Connect to Git** 中按以下参数配置即可：
+
+| 配置项 | 填写值 |
+| :--- | :--- |
+| Repository | `cloudzun/tinysha` |
+| Production branch | `main` |
+| Build command | `npm run build` |
+| Build output directory | `dist` |
+| 环境变量 | **无需配置**（请勿在线上暴露个人飞常准 Key） |
+
 ---
 
 ## 项目目录结构
@@ -70,6 +85,9 @@ tinysha/
 ├── docs/
 │   ├── ARCHITECTURE.md        # 系统架构、坐标系、寻路与 Canvas 渲染管线讲解
 │   └── DATA_SOURCES.md        # 国内外航空数据源对比、成本模型与合规边界
+├── functions/
+│   └── api/
+│       └── metar.ts           # Cloudflare Pages 边缘函数：ZSSS 实时 METAR 代理与 CDN 缓存
 ├── scripts/
 │   └── enrichShaSnapshot.mjs  # 可选：离线增量拉取全量虹桥航线快照的参考脚本（需手动执行）
 ├── server/

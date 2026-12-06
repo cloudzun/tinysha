@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import {
   fetchAircraftRealtimeLocation,
@@ -249,9 +251,18 @@ function tinyShaProxyPlugin(): Plugin {
         }
       });
     },
+    closeBundle() {
+      const srcSnapshot = path.join(rootDir, 'data', 'sample-sha-flights.json');
+      if (fs.existsSync(srcSnapshot)) {
+        const destDir = path.join(rootDir, 'dist', 'data');
+        fs.mkdirSync(destDir, { recursive: true });
+        fs.copyFileSync(srcSnapshot, path.join(destDir, 'sample-sha-flights.json'));
+      }
+    },
   };
 }
 
 export default defineConfig({
+  base: './',
   plugins: [tinyShaProxyPlugin()],
 });

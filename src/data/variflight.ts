@@ -120,12 +120,48 @@ export async function fetchShaVariFlight(
   const headers: Record<string, string> = {};
   if (customKey.trim()) headers['x-variflight-key'] = customKey.trim();
 
-  const res = await fetch(url, { headers });
-  const data = (await res.json()) as VariFlightShaResponse & { error?: string };
-  if (!res.ok || data.error) {
-    throw new Error(data.error ?? `HTTP ${res.status}`);
+  let res: Response | null = null;
+  try {
+    res = await fetch(url, { headers });
+  } catch {
+    res = null;
   }
-  return data;
+
+  const contentType = (res?.headers.get('content-type') ?? '').toLowerCase();
+  const isJson = contentType.includes('application/json');
+
+  if (res && isJson) {
+    const data = (await res.json()) as VariFlightShaResponse & { error?: string };
+    if (!res.ok || data.error) {
+      throw new Error(data.error ?? `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  // Static deployment fallback (e.g. Cloudflare Pages without local Vite API proxy)
+  if (force) {
+    throw new Error(
+      '在线演示版已内置 777 班免费教学快照；如需联网拉取今日实况，请克隆仓库到本地并在 .env.local 配置自己的 VARIFLIGHT_API_KEY',
+    );
+  }
+
+  const staticRes = await fetch('./data/sample-sha-flights.json');
+  if (!staticRes.ok) {
+    throw new Error(`HTTP ${staticRes.status}`);
+  }
+  const sample = (await staticRes.json()) as Partial<VariFlightShaResponse> & {
+    flights?: VariFlightRecord[];
+  };
+  const flights = Array.isArray(sample.flights) ? sample.flights : [];
+  return {
+    source: 'sample',
+    date: typeof sample.date === 'string' ? sample.date : '2026-12-06',
+    fetchedAt: typeof sample.fetchedAt === 'string' ? sample.fetchedAt : new Date().toISOString(),
+    cached: true,
+    isSampleFixture: true,
+    count: flights.length,
+    flights,
+  };
 }
 
 export async function fetchTailLocation(
@@ -139,6 +175,12 @@ export async function fetchTailLocation(
     `/api/variflight/location?anum=${encodeURIComponent(anum)}`,
     { headers },
   );
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  if (!contentType.includes('application/json')) {
+    throw new Error(
+      '在线演示版未启用实时尾号雷达代理（保护 API 额度），请在本地环境中配置 VARIFLIGHT_API_KEY 后使用',
+    );
+  }
   const data = (await res.json()) as VariFlightLocation & { error?: string };
   if (!res.ok || data.error) {
     throw new Error(data.error ?? `HTTP ${res.status}`);
