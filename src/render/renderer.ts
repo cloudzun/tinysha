@@ -16,6 +16,7 @@ import {
   EASTER_EGGS,
   HIGHWAYS,
   METRO_LINES,
+  METRO_STATIONS,
   OSM_APRONS,
   OSM_BUILDINGS,
   OSM_RAIL_LINES,
@@ -26,7 +27,9 @@ import {
   RUNWAYS,
   TRAFFIC_LIGHTS,
   TRANSFER_CORRIDORS,
+  type BusHubSpec,
   type EasterEggLandmark,
+  type MetroStationMarkerSpec,
   type OsmRoadWay,
   type Point2D,
 } from '../world/hongqiaoMap';
@@ -63,6 +66,8 @@ export type PickedEntity =
   | { kind: 'hsr'; train: HsrTrain }
   | { kind: 'metro'; train: MetroTrain }
   | { kind: 'bus'; bus: HubBus }
+  | { kind: 'metro_station'; station: MetroStationMarkerSpec }
+  | { kind: 'bus_station'; hub: BusHubSpec }
   | { kind: 'egg'; egg: EasterEggLandmark };
 
 interface RainDrop {
@@ -174,6 +179,7 @@ export class HongqiaoRenderer {
   public camera: CameraState;
   private rainDrops: RainDrop[] = [];
   private clouds: { x: number; y: number; r: number; alpha: number }[] = [];
+  private stationPillHits: { x: number; y: number; w: number; h: number; entity: PickedEntity }[] = [];
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -252,6 +258,28 @@ export class HongqiaoRenderer {
     };
   }
 
+  public isHoveringInteractiveStation(screenX: number, screenY: number): boolean {
+    for (const hit of this.stationPillHits) {
+      if (
+        screenX >= hit.x &&
+        screenX <= hit.x + hit.w &&
+        screenY >= hit.y &&
+        screenY <= hit.y + hit.h
+      ) {
+        return true;
+      }
+    }
+    const w = this.screenToWorld(screenX, screenY);
+    const pinR = Math.max(24, 18 / this.camera.zoom);
+    for (const st of METRO_STATIONS) {
+      if (Math.hypot(st.markerPos.x - w.x, st.markerPos.y - w.y) < pinR) return true;
+    }
+    for (const hub of BUS_HUBS) {
+      if (Math.hypot(hub.markerPos.x - w.x, hub.markerPos.y - w.y) < pinR) return true;
+    }
+    return false;
+  }
+
   public pickEntityAtScreenPos(
     screenX: number,
     screenY: number,
@@ -260,6 +288,18 @@ export class HongqiaoRenderer {
     showMetro = true,
     showRoads = false,
   ): PickedEntity | null {
+    // 0. Exact click on any Metro / Bus station label pill
+    for (const hit of this.stationPillHits) {
+      if (
+        screenX >= hit.x &&
+        screenX <= hit.x + hit.w &&
+        screenY >= hit.y &&
+        screenY <= hit.y + hit.h
+      ) {
+        return hit.entity;
+      }
+    }
+
     const w = this.screenToWorld(screenX, screenY);
     const pickRadius = Math.max(26, 22 / this.camera.zoom);
 
@@ -274,6 +314,19 @@ export class HongqiaoRenderer {
       }
     }
     if (bestAc) return { kind: 'aircraft', aircraft: bestAc };
+
+    // 1b. Check Metro & Bus station map pins (always interactive)
+    const pinRadius = Math.max(24, 18 / this.camera.zoom);
+    for (const st of METRO_STATIONS) {
+      if (Math.hypot(st.markerPos.x - w.x, st.markerPos.y - w.y) < pinRadius) {
+        return { kind: 'metro_station', station: st };
+      }
+    }
+    for (const hub of BUS_HUBS) {
+      if (Math.hypot(hub.markerPos.x - w.x, hub.markerPos.y - w.y) < pinRadius) {
+        return { kind: 'bus_station', hub };
+      }
+    }
 
     // 2. Check HSR trains (oriented 8-car / 16-car bounding check)
     for (const train of transit.hsrTrains) {
@@ -429,6 +482,9 @@ export class HongqiaoRenderer {
     if (opts.showTransfers) {
       this.drawTransferCorridors(ctx, palette, timeSec);
     }
+
+    // 8c. Always-visible Metro & Bus Station Pins
+    this.drawStationMarkers(ctx, opts.selectedEntityId, timeSec);
 
     // 9. Jetbridges, ground service vehicles & particles
     this.drawJetbridgesAndParticles(ctx, aircraft, particles, transit, palette);
@@ -730,6 +786,108 @@ export class HongqiaoRenderer {
       }
     }
     ctx.restore();
+  }
+
+  private drawStationMarkers(
+    ctx: CanvasRenderingContext2D,
+    selectedId: string | null,
+    timeSec: number,
+  ): void {
+    const pinR = Math.max(9.5, Math.min(16, 6.8 / Math.max(0.28, this.camera.zoom)));
+    const pulse = 0.5 + 0.5 * Math.sin(timeSec * 4.5);
+
+    for (const st of METRO_STATIONS) {
+      const isSel = st.id === selectedId;
+      ctx.save();
+      if (Math.hypot(st.markerPos.x - st.pos.x, st.markerPos.y - st.pos.y) > 4) {
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(st.pos.x, st.pos.y);
+        ctx.lineTo(st.markerPos.x, st.markerPos.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      ctx.translate(st.markerPos.x, st.markerPos.y);
+      ctx.scale(1, -1);
+
+      if (isSel) {
+        ctx.strokeStyle = '#FACC15';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(0, 0, pinR + 4 + pulse * 3, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = '#0F172A';
+      ctx.strokeStyle = isSel ? '#FACC15' : '#38BDF8';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, pinR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `800 ${Math.round(pinR * 1.05)}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('M', 0, 0.5);
+
+      const dotStart = -((st.lineBadges.length - 1) * 5.2) / 2;
+      st.lineBadges.forEach((b, idx) => {
+        ctx.fillStyle = b.color;
+        ctx.strokeStyle = '#0F172A';
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.arc(dotStart + idx * 5.2, pinR + 4.2, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+
+    for (const hub of BUS_HUBS) {
+      const isSel = hub.id === selectedId;
+      ctx.save();
+      if (Math.hypot(hub.markerPos.x - hub.pos.x, hub.markerPos.y - hub.pos.y) > 4) {
+        ctx.strokeStyle = 'rgba(16, 185, 129, 0.72)';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(hub.pos.x, hub.pos.y);
+        ctx.lineTo(hub.markerPos.x, hub.markerPos.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      ctx.translate(hub.markerPos.x, hub.markerPos.y);
+      ctx.scale(1, -1);
+
+      if (isSel) {
+        ctx.strokeStyle = '#FACC15';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.roundRect(-pinR - 4 - pulse * 2, -pinR - 4 - pulse * 2, (pinR + 4 + pulse * 2) * 2, (pinR + 4 + pulse * 2) * 2, 7);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = '#065F46';
+      ctx.strokeStyle = isSel ? '#FACC15' : '#34D399';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.roundRect(-pinR, -pinR, pinR * 2, pinR * 2, 5);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `800 ${Math.round(pinR * 1.0)}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('B', 0, 0.5);
+      ctx.restore();
+    }
   }
 
   private drawApronsAndTaxiways(
@@ -2014,6 +2172,7 @@ export class HongqiaoRenderer {
     ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
     ctx.textBaseline = 'middle';
 
+    this.stationPillHits = [];
     const placed: { x: number; y: number; w: number; h: number }[] = [];
     const tryPill = (
       cx: number,
@@ -2022,7 +2181,7 @@ export class HongqiaoRenderer {
       bg: string,
       border: string,
       fg: string,
-    ): boolean => {
+    ): { x: number; y: number; w: number; h: number } | null => {
       const w = ctx.measureText(text).width + 14;
       const rect = { x: cx - w / 2, y: cy - 9, w, h: 18 };
       for (const p of placed) {
@@ -2032,12 +2191,12 @@ export class HongqiaoRenderer {
           rect.y < p.y + p.h + 2 &&
           p.y < rect.y + rect.h + 2
         ) {
-          return false;
+          return null;
         }
       }
       placed.push(rect);
       this.drawPill(ctx, cx, cy, text, bg, border, fg);
-      return true;
+      return rect;
     };
 
     // 1. Aircraft tags (selected & special liveries win collisions)
@@ -2156,7 +2315,42 @@ export class HongqiaoRenderer {
       }
     }
 
-    // 5. Landmark & Bus Hub labels last
+    // 4c. Clickable Metro & Bus Station Labels (drawn before generic landmarks so always clickable)
+    for (const st of METRO_STATIONS) {
+      const isSel = st.id === opts.selectedEntityId;
+      const sp = this.worldToScreen(st.markerPos.x, st.markerPos.y);
+      const text = `🚇 ${st.shortLabel} · ${st.linesSummary}`;
+      const hitRect = tryPill(
+        sp.x,
+        sp.y - 20,
+        text,
+        isSel ? 'rgba(245, 158, 11, 0.96)' : 'rgba(15, 23, 42, 0.92)',
+        isSel ? '#FDE68A' : '#38BDF8',
+        '#FFFFFF',
+      );
+      if (hitRect) {
+        this.stationPillHits.push({ ...hitRect, entity: { kind: 'metro_station', station: st } });
+      }
+    }
+
+    for (const hub of BUS_HUBS) {
+      const isSel = hub.id === opts.selectedEntityId;
+      const sp = this.worldToScreen(hub.markerPos.x, hub.markerPos.y);
+      const text = `🚌 ${hub.shortLabel}`;
+      const hitRect = tryPill(
+        sp.x,
+        sp.y + 20,
+        text,
+        isSel ? 'rgba(245, 158, 11, 0.96)' : 'rgba(6, 78, 59, 0.92)',
+        isSel ? '#FDE68A' : hub.color,
+        '#FFFFFF',
+      );
+      if (hitRect) {
+        this.stationPillHits.push({ ...hitRect, entity: { kind: 'bus_station', hub } });
+      }
+    }
+
+    // 5. Landmark labels last
     const landmarks = [
       { label: '上海虹桥站 · 16站台30线', x: -1710, y: -220 },
       { label: '虹桥 T2 航站楼', x: -925, y: -220 },
@@ -2168,13 +2362,6 @@ export class HongqiaoRenderer {
     for (const lm of landmarks) {
       const sp = this.worldToScreen(lm.x, lm.y);
       tryPill(sp.x, sp.y, lm.label, palette.pillBg, palette.pillBorder, palette.labelText);
-    }
-
-    if (opts.showRoads && this.camera.zoom > 0.36) {
-      for (const hub of BUS_HUBS) {
-        const sp = this.worldToScreen(hub.pos.x, hub.pos.y);
-        tryPill(sp.x, sp.y - 18, `🚌 ${hub.shortLabel}`, palette.pillBg, hub.color, palette.labelText);
-      }
     }
 
     // 6. Road network name badges

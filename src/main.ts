@@ -16,7 +16,7 @@ import { HongqiaoFlightSimulator } from './sim/flightSim';
 import { GATES } from './sim/taxiGraph';
 import { HongqiaoTransitSimulator } from './sim/transitSim';
 import { TinyShaHud, type HubTelemetrySnapshot } from './ui/hud';
-import { ARP_LAT, ARP_LON, CAMERA_PRESETS, EASTER_EGGS } from './world/hongqiaoMap';
+import { ARP_LAT, ARP_LON, BUS_HUBS, CAMERA_PRESETS, EASTER_EGGS, METRO_STATIONS } from './world/hongqiaoMap';
 
 const canvas = document.getElementById('world-canvas') as HTMLCanvasElement;
 const hudRoot = document.getElementById('hud-root') as HTMLElement;
@@ -219,6 +219,14 @@ function resolveSelectedEntity(): PickedEntity | null {
   if (selectedType === 'bus') {
     const b = transitSim.hubBuses.find((bus) => bus.id === selectedEntityId);
     return b ? { kind: 'bus', bus: b } : null;
+  }
+  if (selectedType === 'metro_station') {
+    const st = METRO_STATIONS.find((s) => s.id === selectedEntityId);
+    return st ? { kind: 'metro_station', station: st } : null;
+  }
+  if (selectedType === 'bus_station') {
+    const hub = BUS_HUBS.find((h) => h.id === selectedEntityId);
+    return hub ? { kind: 'bus_station', hub } : null;
   }
   if (selectedType === 'egg') {
     const egg = EASTER_EGGS.find((e) => e.id === selectedEntityId);
@@ -542,7 +550,16 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 
 canvas.addEventListener('pointermove', (e) => {
-  if (!isDragging) return;
+  if (!isDragging) {
+    const rect = canvas.getBoundingClientRect();
+    canvas.style.cursor = renderer.isHoveringInteractiveStation(
+      e.clientX - rect.left,
+      e.clientY - rect.top,
+    )
+      ? 'pointer'
+      : 'grab';
+    return;
+  }
   const dx = e.clientX - dragStartX;
   const dy = e.clientY - dragStartY;
   if (Math.hypot(dx, dy) > 4) dragMoved = true;
@@ -588,6 +605,26 @@ canvas.addEventListener('pointerup', (e) => {
       } else if (picked.kind === 'bus') {
         selectedEntityId = picked.bus.id;
         selectedType = 'bus';
+      } else if (picked.kind === 'metro_station') {
+        selectedEntityId = picked.station.id;
+        selectedType = 'metro_station';
+        renderer.setCameraTarget(
+          picked.station.markerPos.x,
+          picked.station.markerPos.y,
+          Math.max(renderer.camera.zoom, 0.56),
+          null,
+        );
+        hud.showToast(`🚇 已打开 ${picked.station.name} 时刻表`);
+      } else if (picked.kind === 'bus_station') {
+        selectedEntityId = picked.hub.id;
+        selectedType = 'bus_station';
+        renderer.setCameraTarget(
+          picked.hub.markerPos.x,
+          picked.hub.markerPos.y,
+          Math.max(renderer.camera.zoom, 0.56),
+          null,
+        );
+        hud.showToast(`🚌 已打开 ${picked.hub.name} 公交时刻表`);
       } else {
         selectedEntityId = picked.egg.id;
         selectedType = 'egg';

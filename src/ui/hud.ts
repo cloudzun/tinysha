@@ -465,6 +465,41 @@ export class TinyShaHud {
     }
   }
 
+  private closeAllPopovers(): void {
+    this.metarPopoverOpen = false;
+    this.clockPopoverOpen = false;
+    this.telemetryPopoverOpen = false;
+    this.eggPopoverOpen = false;
+    this.fidsOpen = false;
+    this.dsOpen = false;
+    this.metarPopoverEl.classList.add('hidden');
+    this.clockPopoverEl.classList.add('hidden');
+    this.telemetryPopoverEl.classList.add('hidden');
+    this.eggPopoverEl.classList.add('hidden');
+    this.fidsPanelEl.classList.add('hidden');
+    this.dsPanelEl.classList.add('hidden');
+  }
+
+  public openHubBoardFiltered(tab: 'metro' | 'bus', filterValue: string): void {
+    this.closeAllPopovers();
+    this.fidsOpen = true;
+    this.fidsPanelEl.classList.remove('hidden');
+    this.fidsSearchQuery = '';
+    this.fidsSearchEl.value = '';
+    if (tab === 'metro') {
+      this.metroStationFilter = filterValue as 'ALL' | MetroStationKey;
+      this.root.querySelectorAll<HTMLButtonElement>('[data-metro-station]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.metroStation === this.metroStationFilter);
+      });
+    } else {
+      this.busHubFilter = filterValue as 'ALL' | BusHubId;
+      this.root.querySelectorAll<HTMLButtonElement>('[data-bus-hub]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.busHub === this.busHubFilter);
+      });
+    }
+    this.switchHubTab(tab);
+  }
+
   private bindTopControls(): void {
     this.root.querySelector('#preset-group')!.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-preset]');
@@ -490,24 +525,9 @@ export class TinyShaHud {
     this.root.querySelector('#btn-immersive')!.addEventListener('click', () => this.actions.onToggleImmersive());
     this.exitImmersiveBtnEl.addEventListener('click', () => this.actions.onToggleImmersive());
 
-    const closeAllPopovers = () => {
-      this.metarPopoverOpen = false;
-      this.clockPopoverOpen = false;
-      this.telemetryPopoverOpen = false;
-      this.eggPopoverOpen = false;
-      this.fidsOpen = false;
-      this.dsOpen = false;
-      this.metarPopoverEl.classList.add('hidden');
-      this.clockPopoverEl.classList.add('hidden');
-      this.telemetryPopoverEl.classList.add('hidden');
-      this.eggPopoverEl.classList.add('hidden');
-      this.fidsPanelEl.classList.add('hidden');
-      this.dsPanelEl.classList.add('hidden');
-    };
-
     this.clockBtnEl.addEventListener('click', () => {
       const next = !this.clockPopoverOpen;
-      closeAllPopovers();
+      this.closeAllPopovers();
       this.clockPopoverOpen = next;
       this.clockPopoverEl.classList.toggle('hidden', !next);
       this.lastClockSignature = '';
@@ -515,7 +535,7 @@ export class TinyShaHud {
 
     this.root.querySelector('#btn-telemetry')!.addEventListener('click', () => {
       const next = !this.telemetryPopoverOpen;
-      closeAllPopovers();
+      this.closeAllPopovers();
       this.telemetryPopoverOpen = next;
       this.telemetryPopoverEl.classList.toggle('hidden', !next);
       this.lastTelemetrySignature = '';
@@ -523,21 +543,21 @@ export class TinyShaHud {
 
     this.metarBtnEl.addEventListener('click', () => {
       const next = !this.metarPopoverOpen;
-      closeAllPopovers();
+      this.closeAllPopovers();
       this.metarPopoverOpen = next;
       this.metarPopoverEl.classList.toggle('hidden', !next);
     });
 
     this.root.querySelector('#btn-eggs')!.addEventListener('click', () => {
       const next = !this.eggPopoverOpen;
-      closeAllPopovers();
+      this.closeAllPopovers();
       this.eggPopoverOpen = next;
       this.eggPopoverEl.classList.toggle('hidden', !next);
     });
 
     this.root.querySelector('#btn-fids')!.addEventListener('click', () => {
       const next = !this.fidsOpen;
-      closeAllPopovers();
+      this.closeAllPopovers();
       this.fidsOpen = next;
       this.fidsPanelEl.classList.toggle('hidden', !next);
       if (next) {
@@ -552,7 +572,7 @@ export class TinyShaHud {
 
     this.root.querySelector('#btn-ds')!.addEventListener('click', () => {
       const next = !this.dsOpen;
-      closeAllPopovers();
+      this.closeAllPopovers();
       this.dsOpen = next;
       this.dsPanelEl.classList.toggle('hidden', !next);
     });
@@ -1707,6 +1727,121 @@ export class TinyShaHud {
       `;
       this.inspectorContainerEl.querySelector('#btn-follow')?.addEventListener('click', () => {
         this.actions.onToggleFollow(b.id);
+      });
+    } else if (selected.kind === 'metro_station') {
+      const st = selected.station;
+      const simMin = getShanghaiMinutesOfDay(state.simNowDate);
+      const sig = `metro_st:${st.id}:${simMin}:${state.isPaused}`;
+      if (sig === this.lastInspectorSignature) return;
+      this.lastInspectorSignature = sig;
+
+      const rows = this.actions.onGetMetroRows().filter((r) => r.station === st.stationKey);
+      const badgesHtml = st.lineBadges
+        .map((b) => `<span class="metro-line-badge" style="background:${b.color};font-size:10px;padding:1px 6px;">${b.label}</span>`)
+        .join('');
+      const periodText = rows[0]?.periodLabel ?? '运营时段';
+      const hhmm = `${String(Math.floor(simMin / 60)).padStart(2, '0')}:${String(simMin % 60).padStart(2, '0')}`;
+
+      this.inspectorContainerEl.innerHTML = `
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title" style="flex-wrap:wrap;">
+              <span>🚇 ${st.name}</span>
+              ${badgesHtml}
+            </div>
+            <button class="icon-btn" id="btn-close-insp">✕</button>
+          </div>
+          <div class="muted" style="font-size:11px;">上海时间 ${hhmm} · ${periodText} · 点击任意方向追踪列车</div>
+          <div class="station-timetable-list">
+            ${rows
+              .map(
+                (r) => `
+              <button class="station-tt-row" data-st-metro-line="${r.lineId}">
+                <div style="min-width:0;">
+                  <div style="font-size:11.5px;font-weight:700;display:flex;align-items:center;gap:5px;">
+                    <span class="metro-line-badge" style="background:${r.color};font-size:10px;padding:1px 6px;">${r.lineName}</span>
+                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${r.directionLabel}</span>
+                  </div>
+                  <div class="muted" style="font-size:10px;margin-top:2px;">首 ${r.firstTrain} · 末 ${r.lastTrain} · 间隔 ${r.headwayMin} 分</div>
+                </div>
+                <div style="text-align:right;flex-shrink:0;">
+                  <div class="mono" style="font-size:11.5px;font-weight:700;color:${r.operating ? '#38BDF8' : '#94A3B8'};">
+                    ${r.operating ? (r.nextMin === 0 ? '即将进站' : `${r.nextMin} 分钟`) : r.statusZh}
+                  </div>
+                  ${r.operating && r.secondMin !== null ? `<div class="muted mono" style="font-size:9.5px;">下下班 ${r.secondMin} 分</div>` : ''}
+                </div>
+              </button>
+            `,
+              )
+              .join('')}
+          </div>
+          <div style="margin-top:8px;display:flex;justify-content:flex-end;">
+            <button class="icon-btn" id="btn-open-metro-fids">在枢纽大屏查看完整时刻表</button>
+          </div>
+        </div>
+      `;
+
+      this.inspectorContainerEl.querySelectorAll<HTMLElement>('[data-st-metro-line]').forEach((el) => {
+        el.addEventListener('click', () => {
+          if (el.dataset.stMetroLine) this.actions.onSelectMetroLine(el.dataset.stMetroLine);
+        });
+      });
+      this.inspectorContainerEl.querySelector('#btn-open-metro-fids')?.addEventListener('click', () => {
+        this.openHubBoardFiltered('metro', st.stationKey);
+      });
+    } else if (selected.kind === 'bus_station') {
+      const hub = selected.hub;
+      const simMin = getShanghaiMinutesOfDay(state.simNowDate);
+      const sig = `bus_st:${hub.id}:${simMin}:${state.isPaused}`;
+      if (sig === this.lastInspectorSignature) return;
+      this.lastInspectorSignature = sig;
+
+      const rows = this.actions.onGetBusRows().filter((r) => r.hubId === hub.id);
+      const opCount = rows.filter((r) => r.operating).length;
+      const hhmm = `${String(Math.floor(simMin / 60)).padStart(2, '0')}:${String(simMin % 60).padStart(2, '0')}`;
+
+      this.inspectorContainerEl.innerHTML = `
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">
+              <span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${hub.color};"></span>
+              <span>🚌 ${hub.name}</span>
+            </div>
+            <button class="icon-btn" id="btn-close-insp">✕</button>
+          </div>
+          <div class="muted" style="font-size:11px;">上海时间 ${hhmm} · 共 ${rows.length} 条线路（${opCount} 条运营中）· 点击发车并开启路网</div>
+          <div class="station-timetable-list">
+            ${rows
+              .map(
+                (r) => `
+              <button class="station-tt-row" data-st-bus-route="${r.id}">
+                <div style="min-width:0;">
+                  <div style="font-size:11.5px;font-weight:700;display:flex;align-items:center;gap:5px;">
+                    <span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${r.color};flex-shrink:0;"></span>
+                    <span>${r.routeNo}</span>
+                    <span class="muted" style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">往 ${r.terminus}</span>
+                  </div>
+                  <div class="muted" style="font-size:10px;margin-top:2px;">${r.bayLabel} · 首${r.firstTrain} 末${r.lastTrain} · 间隔${r.headwayMin}分 · ${r.fare}</div>
+                </div>
+                <span class="fids-status ${r.statusTone}" style="flex-shrink:0;">${r.statusZh}</span>
+              </button>
+            `,
+              )
+              .join('')}
+          </div>
+          <div style="margin-top:8px;display:flex;justify-content:flex-end;">
+            <button class="icon-btn" id="btn-open-bus-fids">在枢纽大屏查看完整时刻表</button>
+          </div>
+        </div>
+      `;
+
+      this.inspectorContainerEl.querySelectorAll<HTMLElement>('[data-st-bus-route]').forEach((el) => {
+        el.addEventListener('click', () => {
+          if (el.dataset.stBusRoute) this.actions.onSelectBusRoute(el.dataset.stBusRoute);
+        });
+      });
+      this.inspectorContainerEl.querySelector('#btn-open-bus-fids')?.addEventListener('click', () => {
+        this.openHubBoardFiltered('bus', hub.id);
       });
     } else {
       const egg = selected.egg;

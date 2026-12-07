@@ -130,7 +130,19 @@ export interface BusHubSpec {
   name: string;
   shortLabel: string;
   pos: Point2D;
+  markerPos: Point2D;
   color: string;
+}
+
+export interface MetroStationMarkerSpec {
+  id: string;
+  stationKey: '虹桥火车站' | '虹桥2号航站楼' | '虹桥1号航站楼';
+  name: string;
+  shortLabel: string;
+  linesSummary: string;
+  lineBadges: { label: string; color: string }[];
+  pos: Point2D;
+  markerPos: Point2D;
 }
 
 const POI_EAST_BUS = latLonToWorld(osmHub.transitPois.eastBusHub[0], osmHub.transitPois.eastBusHub[1]);
@@ -144,15 +156,17 @@ export const BUS_HUBS: BusHubSpec[] = [
   {
     id: 'EAST_HUB',
     name: '虹桥东交通中心',
-    shortLabel: '东交通中心',
+    shortLabel: '东交通中心公交',
     pos: POI_EAST_BUS,
+    markerPos: { x: -1155, y: -305 },
     color: '#10B981',
   },
   {
     id: 'WEST_HUB',
     name: '虹桥西交通中心',
-    shortLabel: '西交通中心',
+    shortLabel: '西交通中心公交',
     pos: POI_WEST_BUS,
+    markerPos: { x: -2015, y: -145 },
     color: '#22C55E',
   },
   {
@@ -160,7 +174,49 @@ export const BUS_HUBS: BusHubSpec[] = [
     name: 'T1 航站楼公交站',
     shortLabel: 'T1公交站',
     pos: POI_T1_BUS,
-    color: '#60A5FA',
+    markerPos: POI_T1_BUS,
+    color: '#34D399',
+  },
+];
+
+export const METRO_STATIONS: MetroStationMarkerSpec[] = [
+  {
+    id: 'metro-st-aoh',
+    stationKey: '虹桥火车站',
+    name: '虹桥火车站地铁站',
+    shortLabel: '虹桥火车站',
+    linesSummary: '2/10/17',
+    lineBadges: [
+      { label: '2号线', color: '#97D700' },
+      { label: '10号线', color: '#C1A7E2' },
+      { label: '17号线', color: '#BC796F' },
+    ],
+    pos: POI_METRO_AOH,
+    markerPos: { x: -1870, y: -265 },
+  },
+  {
+    id: 'metro-st-t2',
+    stationKey: '虹桥2号航站楼',
+    name: '虹桥2号航站楼地铁站',
+    shortLabel: 'T2地铁站',
+    linesSummary: '2/10/市域',
+    lineBadges: [
+      { label: '2号线', color: '#97D700' },
+      { label: '10号线', color: '#C1A7E2' },
+      { label: '市域机场线', color: '#00A0E9' },
+    ],
+    pos: POI_METRO_T2,
+    markerPos: { x: -1240, y: -150 },
+  },
+  {
+    id: 'metro-st-t1',
+    stationKey: '虹桥1号航站楼',
+    name: '虹桥1号航站楼地铁站',
+    shortLabel: 'T1地铁站',
+    linesSummary: '10号线',
+    lineBadges: [{ label: '10号线', color: '#C1A7E2' }],
+    pos: POI_METRO_T1,
+    markerPos: POI_METRO_T1,
   },
 ];
 
