@@ -1,5 +1,5 @@
 import type { BusBoardRow, BusHubId } from '../data/busSchedule';
-import type { AohTrainLite, HsrBoardRow } from '../data/hsrTrains';
+import { resolveHsrLivery, type AohTrainLite, type HsrBoardRow } from '../data/hsrTrains';
 import type { ConnectionStatus, DataSourceConfig, DataSourceMode } from '../data/liveSources';
 import { weatherLabelZh, type MetarData, type RunwayFlow } from '../data/metar';
 import type { MetroDirectionDeparture, MetroStationKey } from '../data/metroSchedule';
@@ -876,12 +876,22 @@ export class TinyShaHud {
               </div>`
             : `<div class="metro-countdown muted">${r.statusZh}</div>`;
 
-        return `
+        const metroStock =
+        r.lineId === 'line2'
+          ? '8节A型'
+          : r.lineId === 'line10'
+            ? '6节A型全自动'
+            : r.lineId === 'line17'
+              ? '6节A型'
+              : '4节市域C型动车';
+
+      return `
           <div class="metro-card" data-metro-line="${r.lineId}" style="border-left:4px solid ${r.color};">
             <div class="metro-card-top">
               <div style="display:flex;align-items:center;gap:6px;">
                 <span class="metro-line-badge" style="background:${r.color};">${r.lineName}</span>
                 <span style="font-weight:700;font-size:12px;">${r.station}</span>
+                <span class="badge badge-taxi">${metroStock}</span>
               </div>
               <span class="fids-status ${r.operating ? 'cyan' : 'slate'}">${r.periodLabel}</span>
             </div>
@@ -1280,6 +1290,8 @@ export class TinyShaHud {
             : '出站加速';
       const yardLabel = tr.yard === 'COMPREHENSIVE' ? '综合场' : '高速场';
       const emuLabel = tr.emuModel || tr.model;
+      const livery = resolveHsrLivery(tr.emuModel, tr.emuNos, tr.model);
+      const coupledSuffix = tr.carCount === 16 ? (livery.hasDoubleNoseCoupler ? ' · 8+8重联' : ' · 长编16节') : ' · 单组8节';
       const emuNosStr = tr.emuNos?.length ? tr.emuNos.join(' + ') : '';
       const subStationParts: string[] = [];
       if (tr.prevStation) subStationParts.push(`前站 ${tr.prevStation}`);
@@ -1289,6 +1301,7 @@ export class TinyShaHud {
         <div class="card">
           <div class="card-header">
             <div class="card-title">
+              <span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${livery.stripe};border:1px solid ${livery.nose};"></span>
               <span class="badge badge-hsr">${emuLabel}</span>
               <span class="badge ${tr.carCount === 16 ? 'badge-c919' : 'badge-taxi'}">${tr.carCount}编组</span>
               <span>${tr.trainNo} 次</span>
@@ -1299,6 +1312,7 @@ export class TinyShaHud {
             </div>
           </div>
           <div style="font-size:12px;font-weight:600;margin-bottom:2px;">${tr.startStation && tr.endStation ? `${tr.startStation} → ${tr.endStation}` : tr.route}</div>
+          <div style="font-size:10.5px;color:${livery.stripe};font-weight:600;margin-bottom:4px;">${livery.label}${coupledSuffix}</div>
           ${subStationParts.length ? `<div class="muted" style="font-size:10.5px;margin-bottom:4px;">${subStationParts.join(' · ')}</div>` : ''}
           ${emuNosStr ? `<div class="muted mono" style="font-size:10.5px;margin-bottom:6px;">车号: ${emuNosStr}</div>` : ''}
           <div class="grid-2">
@@ -1324,14 +1338,14 @@ export class TinyShaHud {
           <div class="card-header">
             <div class="card-title">
               <span class="metro-line-badge" style="background:${m.color};">${m.lineName}</span>
-              <span>地下轨道列车</span>
+              <span class="badge ${m.isSuburbanEmu ? 'badge-takeoff' : 'badge-taxi'}">${m.trainTypeLabel || `${m.carCount}节编组`}</span>
             </div>
             <div style="display:flex;gap:4px;">
               <button class="icon-btn" id="btn-follow">${isFollowing ? '取消追踪' : '追踪镜头'}</button>
               <button class="icon-btn" id="btn-close-insp">✕</button>
             </div>
           </div>
-          <div style="font-size:12px;font-weight:600;margin-bottom:6px;">往 ${m.terminus} 方向</div>
+          <div style="font-size:12px;font-weight:600;margin-bottom:6px;">往 ${m.terminus} 方向 · ${m.carCount}节车厢编组</div>
           <div class="grid-2">
             <div class="kv"><div class="kv-label">下一班倒计时</div><div class="kv-val mono">${m.nextMin !== null ? (m.nextMin === 0 ? '即将进站' : `${m.nextMin} 分钟`) : '--'}</div></div>
             <div class="kv"><div class="kv-label">运营状态</div><div class="kv-val">${m.statusZh}</div></div>

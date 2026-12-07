@@ -62,13 +62,13 @@ function connect(aId: string, bId: string, name?: string, isRunwayLink = false):
 // Key Y-latitudes for Hongqiao taxiway spine
 const Y_LEVELS = [1520, 1445, 1245, 1020, 650, 200, -250, -780, -1120, -1467, -1756, -1830];
 
-// 1. Build parallel taxiway spines calibrated to real OSM Terminal 2 & runways:
-//    K (x=-465, 90m+ east of T2 finger tips at x=-555), H (rwy18RX - 102m),
-//    R18R (18R/36L), C (center), R18L (18L/36R), A (east of 18L/36R)
+// 1. Build parallel-tilted taxiway spines aligned to real runway azimuth (~2.5 deg):
+//    T2L (rwy18RX - 245m), K (rwy18RX - 185m), H (rwy18RX - 105m),
+//    R18R (18R/36L), C (center), R18L (18L/36R), A (rwy18LX + 165m)
 for (const y of Y_LEVELS) {
   if (y <= 1280 && y >= -1500) {
-    addNode(`K_${y}`, -465, y, 'taxiway', 'K');
-    addNode(`H_${y}`, rwy18RX(y) - 102, y, 'taxiway', 'H');
+    addNode(`K_${y}`, rwy18RX(y) - 185, y, 'taxiway', 'K');
+    addNode(`H_${y}`, rwy18RX(y) - 105, y, 'taxiway', 'H');
   }
   if (y <= 1445 && y >= -1467) {
     addNode(`R18R_${y}`, rwy18RX(y), y, 'runway', '18R/36L');
@@ -90,7 +90,11 @@ for (const y of Y_LEVELS) {
 }
 
 // Intermediate K node north of China Eastern Hangar for FBO south exit
-addNode('K_-1380', -465, -1380, 'taxiway', 'K');
+addNode('K_-1380', rwy18RX(-1380) - 185, -1380, 'taxiway', 'K');
+
+// Intermediate runway exit nodes for realistic angled rapid-exit geometry
+addNode('R18L_200', rwy18LX(200), 200, 'runway', '18L/36R');
+addNode('R18L_-250', rwy18LX(-250), -250, 'runway', '18L/36R');
 
 // Connect vertical spines
 function connectChain(prefix: string, ys: number[], name: string, isRunwayLink = false): void {
@@ -127,6 +131,14 @@ for (const y of [1445, 650, 200, -250, -780, -1467, -1756]) {
   connect(`R18L_${y}`, `A_${y}`, 'D', true);
 }
 
+// Angled rapid-exit taxiway links (~30 deg) matching Hongqiao A1-A4 / B8 / C4 geometry
+connect('R18L_650', 'C_1020', 'A1', true);
+connect('R18L_200', 'C_650', 'A2', true);
+connect('R18L_-250', 'C_-780', 'A3', true);
+connect('R18L_-780', 'C_-1120', 'A4', true);
+connect('R18R_650', 'H_1020', 'C1', true);
+connect('R18R_-780', 'H_-1120', 'C4', true);
+
 // North & South Perimeter bypasses (avoiding runways completely when needed)
 connect('K_1245', 'C_1520', 'N-Bypass');
 connect('H_1245', 'C_1520', 'N-Bypass');
@@ -136,8 +148,7 @@ connect('K_-1467', 'C_-1830', 'S-Bypass');
 connect('H_-1467', 'C_-1830', 'S-Bypass');
 connect('C_-1830', 'A_-1830', 'S-Bypass');
 
-// 2. T2 Apron Lane (x = -525, cleanly between T2 finger tips at -555 and Taxiway K at -465)
-//    & T2 Gates positioned outside every vertex of OSM 2号航站楼 (relation/21913345)
+// 2. T2 Apron Lane (tilted parallel to 18R/36L & K, cleanly east of T2 finger tips -555)
 const t2LaneYs = [
   1020, 890, 765,
   590, 480, 370, 265,
@@ -145,7 +156,7 @@ const t2LaneYs = [
   -575, -675, -775, -875, -975,
 ];
 for (const y of t2LaneYs) {
-  addNode(`T2L_${y}`, -525, y, 'apron', 'T2-Apron');
+  addNode(`T2L_${y}`, rwy18RX(y) - 245, y, 'apron', 'T2-Apron');
 }
 for (let i = 0; i < t2LaneYs.length - 1; i++) {
   connect(`T2L_${t2LaneYs[i]}`, `T2L_${t2LaneYs[i + 1]}`, 'T2-Apron');
@@ -210,10 +221,10 @@ for (const g of T2_GATE_SEEDS) {
   });
 }
 
-// 3. T1 Apron Lane (x = +505) & T1 Gates (101..108 at x = 610..630, west of OSM 1号航站楼 minX = 673.5)
+// 3. T1 Apron Lane (tilted parallel to 18L/36R) & T1 Gates (west of OSM 1号航站楼 minX = 673.5)
 const t1LaneYs = [250, 140, 30, -80, -230, -350, -470, -580];
 for (const y of t1LaneYs) {
-  addNode(`T1L_${y}`, 505, y, 'apron', 'T1-Apron');
+  addNode(`T1L_${y}`, rwy18LX(y) + 425, y, 'apron', 'T1-Apron');
 }
 for (let i = 0; i < t1LaneYs.length - 1; i++) {
   connect(`T1L_${t1LaneYs[i]}`, `T1L_${t1LaneYs[i + 1]}`, 'T1-Apron');

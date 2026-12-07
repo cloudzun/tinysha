@@ -24,6 +24,7 @@ const BBOX = { south: 31.168, west: 121.298, north: 31.226, east: 121.362 };
 const CORE = { south: 31.18, west: 121.309, north: 31.216, east: 121.35 };
 const CANOPY_BOX = { south: 31.186, west: 121.31, north: 31.202, east: 121.319 };
 const RAIL_BOX = { south: 31.17, west: 121.3, north: 31.224, east: 121.324 };
+const AIRFIELD_BOX = { south: 31.176, west: 121.32, north: 31.216, east: 121.35 };
 
 // Projection constants matching src/world/hongqiaoMap.ts
 const ARP_LAT = 31.198;
@@ -32,9 +33,9 @@ const METERS_PER_DEG_LAT = 111132;
 const METERS_PER_DEG_LON = 95120;
 
 const OVERPASS_ENDPOINTS = [
-  'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
+  'https://overpass-api.de/api/interpreter',
 ];
 
 const OVERPASS_QUERY = `[out:json][timeout:180];
@@ -545,6 +546,47 @@ function collectRailLines({ ways }) {
   return railLines;
 }
 
+function collectAprons({ ways, relations }) {
+  const aprons = [];
+  const candidates = [];
+  for (const w of ways.values()) {
+    if (w.tags.aeroway === 'apron' && w.coords.length >= 4) candidates.push({ el: w, id: `way/${w.id}` });
+  }
+  for (const r of relations.values()) {
+    if (r.tags.aeroway === 'apron') candidates.push({ el: r, id: `relation/${r.id}` });
+  }
+  for (const c of candidates) {
+    const polys = polygonsOf(c.el, ways);
+    for (const poly of polys) {
+      const simplified = simplifyDP(poly.outer, 2.0, true).map(roundCoord);
+      if (simplified.length >= 4) {
+        aprons.push({ id: c.id, points: simplified });
+      }
+    }
+  }
+  return aprons;
+}
+
+function collectTaxiways({ ways }) {
+  const taxiways = [];
+  for (const way of ways.values()) {
+    if (way.tags.aeroway !== 'taxiway') continue;
+    if (way.coords.length < 2) continue;
+    if (!way.coords.some((c) => inBox(c, AIRFIELD_BOX))) continue;
+    const pieces = clipPolylineToBox(way.coords, AIRFIELD_BOX);
+    pieces.forEach((piece, idx) => {
+      const simplified = simplifyDP(piece, 2.0, false).map(roundCoord);
+      if (simplified.length < 2) return;
+      taxiways.push({
+        id: pieces.length > 1 ? `way/${way.id}-${idx}` : `way/${way.id}`,
+        ref: way.tags.ref ?? '',
+        points: simplified,
+      });
+    });
+  }
+  return taxiways;
+}
+
 function meanPoint(points, fallback) {
   if (!points.length) return fallback;
   let lat = 0;
@@ -699,6 +741,8 @@ function buildOfflineFallback() {
       source: existing.source,
       buildings: existing.buildings ?? [],
       railLines: existing.railLines ?? [],
+      aprons: existing.aprons ?? [],
+      taxiways: existing.taxiways ?? [],
       transitPois: existing.transitPois ?? DEFAULT_TRANSIT_POIS,
     };
   }
@@ -720,11 +764,15 @@ async function main() {
 
   let buildings;
   let railLines;
+  let aprons = [];
+  let taxiways = [];
   let transitPois;
 
   if (dataset) {
     buildings = collectBuildings(dataset);
     railLines = collectRailLines(dataset);
+    aprons = collectAprons(dataset);
+    taxiways = collectTaxiways(dataset);
     transitPois = collectTransitPois(dataset);
   } else {
     const fb = buildOfflineFallback();
@@ -733,6 +781,8 @@ async function main() {
     source = fb.source;
     buildings = fb.buildings;
     railLines = fb.railLines;
+    aprons = fb.aprons ?? [];
+    taxiways = fb.taxiways ?? [];
     transitPois = fb.transitPois;
   }
 
@@ -743,6 +793,8 @@ async function main() {
     bbox: BBOX,
     buildings,
     railLines,
+    aprons,
+    taxiways,
     transitPois,
   };
 
@@ -756,6 +808,7 @@ async function main() {
   console.log(`Wrote ${path.relative(REPO_ROOT, OUT_PATH)} (${bytes} bytes, ${(bytes / 1024).toFixed(1)} KB)`);
   console.log(`Buildings (${buildings.length}):`, byKind);
   console.log(`Rail lines (${railLines.length}):`, railByKind);
+  console.log(`Aprons: ${aprons.length}, Taxiways: ${taxiways.length}`);
   console.log('Transit POIs:', transitPois);
 }
 

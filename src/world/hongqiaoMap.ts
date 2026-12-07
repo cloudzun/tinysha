@@ -60,6 +60,28 @@ export const OSM_RAIL_LINES: OsmRailSegment[] = osmHub.railLines.map((seg) => ({
   points: seg.points.map(([lat, lon]) => latLonToWorld(lat, lon)),
 }));
 
+export interface OsmApronPolygon {
+  id: string;
+  points: Point2D[];
+}
+
+export const OSM_APRONS: OsmApronPolygon[] = (osmHub.aprons ?? []).map((ap) => ({
+  id: ap.id,
+  points: ap.points.map(([lat, lon]) => latLonToWorld(lat, lon)),
+}));
+
+export interface OsmTaxiwaySegment {
+  id: string;
+  ref: string;
+  points: Point2D[];
+}
+
+export const OSM_TAXIWAYS: OsmTaxiwaySegment[] = (osmHub.taxiways ?? []).map((tw) => ({
+  id: tw.id,
+  ref: tw.ref ?? '',
+  points: tw.points.map(([lat, lon]) => latLonToWorld(lat, lon)),
+}));
+
 export interface BusHubSpec {
   id: 'EAST_HUB' | 'WEST_HUB' | 'T1_STOP';
   name: string;

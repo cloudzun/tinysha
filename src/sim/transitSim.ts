@@ -48,6 +48,9 @@ export interface MetroTrain {
   lineId: string;
   lineName: string;
   color: string;
+  carCount: 4 | 6 | 8;
+  trainTypeLabel: string;
+  isSuburbanEmu: boolean;
   progress: number;
   direction: 1 | -1;
   speed: number;
@@ -422,9 +425,28 @@ export class HongqiaoTransitSimulator {
     return matches[matches.length - 1];
   }
 
+  private metroRollingStock(lineId: string): {
+    carCount: 4 | 6 | 8;
+    trainTypeLabel: string;
+    isSuburbanEmu: boolean;
+  } {
+    switch (lineId) {
+      case 'line2':
+        return { carCount: 8, trainTypeLabel: '8节A型地铁', isSuburbanEmu: false };
+      case 'line10':
+        return { carCount: 6, trainTypeLabel: '6节A型全自动无人驾驶', isSuburbanEmu: false };
+      case 'line17':
+        return { carCount: 6, trainTypeLabel: '6节A型地铁', isSuburbanEmu: false };
+      case 'airport-link':
+      default:
+        return { carCount: 4, trainTypeLabel: '4节市域C型动车组 (160km/h)', isSuburbanEmu: true };
+    }
+  }
+
   private seedMetro(): void {
     const board = getMetroStationBoard(new Date());
     for (const line of METRO_LINES) {
+      const stock = this.metroRollingStock(line.id);
       for (const dir of [1, -1] as const) {
         const p = Math.random();
         const s = samplePolyline(line.path, p);
@@ -434,6 +456,9 @@ export class HongqiaoTransitSimulator {
           lineId: line.id,
           lineName: line.name,
           color: line.color,
+          carCount: stock.carCount,
+          trainTypeLabel: stock.trainTypeLabel,
+          isSuburbanEmu: stock.isSuburbanEmu,
           progress: p,
           direction: dir,
           speed: line.isAirportLink ? 0.042 : 0.028,

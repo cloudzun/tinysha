@@ -1,4 +1,5 @@
 import type { MetarData, RunwayFlow } from '../data/metar';
+import { resolveHsrLivery } from '../data/hsrTrains';
 import type { AircraftState } from '../data/provider';
 import type { SmokeParticle } from '../sim/flightSim';
 import { GATES, TAXI_SEGMENTS } from '../sim/taxiGraph';
@@ -14,8 +15,10 @@ import {
   EASTER_EGGS,
   HIGHWAYS,
   METRO_LINES,
+  OSM_APRONS,
   OSM_BUILDINGS,
   OSM_RAIL_LINES,
+  OSM_TAXIWAYS,
   RAIL_TRACKS,
   RUNWAYS,
   TRAFFIC_LIGHTS,
@@ -114,21 +117,6 @@ function getPolygonBounds(rings: Point2D[][]): {
     cx: (minX + maxX) / 2,
     cy: (minY + maxY) / 2,
   };
-}
-
-function resolveHsrLivery(emuModel: string, fallbackModel: 'CR400AF' | 'CR400BF'): {
-  stripe: string;
-  body: string;
-  nose: string;
-} {
-  const upper = (emuModel || fallbackModel).toUpperCase();
-  if (upper.startsWith('CRH')) {
-    return { stripe: '#2563EB', body: '#F8FAFC', nose: '#1D4ED8' };
-  }
-  if (upper.includes('CR400BF')) {
-    return { stripe: '#D97706', body: '#FEFCE8', nose: '#B45309' };
-  }
-  return { stripe: '#DC2626', body: '#F8FAFC', nose: '#991B1B' };
 }
 
 export class HongqiaoRenderer {
@@ -449,18 +437,27 @@ export class HongqiaoRenderer {
   ): void {
     ctx.save();
     for (const line of METRO_LINES) {
-      ctx.strokeStyle = line.color;
-      ctx.globalAlpha = palette.isDark ? 0.32 : 0.25;
-      ctx.lineWidth = line.isAirportLink ? 24 : 18;
+      // Underground tunnel bore casing
+      ctx.strokeStyle = palette.isDark ? 'rgba(15, 23, 42, 0.72)' : 'rgba(15, 23, 42, 0.24)';
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = line.isAirportLink ? 18 : 14;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.beginPath();
       line.path.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.stroke();
 
-      ctx.globalAlpha = 0.85;
-      ctx.lineWidth = 4;
-      ctx.setLineDash([14, 10]);
+      // Line-colored twin-rail underground corridor
+      ctx.strokeStyle = line.color;
+      ctx.globalAlpha = palette.isDark ? 0.42 : 0.34;
+      ctx.lineWidth = line.isAirportLink ? 11 : 9;
+      ctx.beginPath();
+      line.path.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      ctx.stroke();
+
+      ctx.globalAlpha = 0.92;
+      ctx.lineWidth = 2.6;
+      ctx.setLineDash([12, 8]);
       ctx.beginPath();
       line.path.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.stroke();
@@ -469,41 +466,97 @@ export class HongqiaoRenderer {
       for (const st of line.stations) {
         ctx.fillStyle = '#FFFFFF';
         ctx.strokeStyle = line.color;
-        ctx.lineWidth = 4;
+        ctx.lineWidth = 3.5;
         ctx.beginPath();
-        ctx.arc(st.pos.x, st.pos.y, 12, 0, Math.PI * 2);
+        ctx.arc(st.pos.x, st.pos.y, 10, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
       }
     }
 
-    // Moving metro trains (scale(1,-1) BEFORE rotate!)
+    // Authentic articulated multi-car metro & Suburban Airport Link EMUs (scale(1,-1) BEFORE rotate!)
     for (const m of transit.metroTrains) {
       ctx.save();
       ctx.translate(m.x, m.y);
       ctx.scale(1, -1);
       ctx.rotate((m.heading * Math.PI) / 180);
 
+      const cars = m.carCount || (m.isSuburbanEmu ? 4 : 6);
+      const carLen = m.isSuburbanEmu ? 14.5 : 11.5;
+      const carHalfW = m.isSuburbanEmu ? 3.8 : 3.4;
+      const gap = 1.4;
+      const totalLen = cars * (carLen + gap) - gap;
+      const startY = -totalLen / 2;
+      const endY = startY + totalLen;
+
       if (m.id === selectedId) {
         ctx.strokeStyle = '#FACC15';
         ctx.lineWidth = Math.max(1.8, 2.4 / this.camera.zoom);
-        ctx.strokeRect(-8, -28, 16, 56);
+        ctx.strokeRect(-carHalfW - 4, startY - 6, (carHalfW + 4) * 2, totalLen + 12);
       }
 
-      ctx.fillStyle = m.color;
-      ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 1.5;
-      ctx.fillRect(-5, -24, 10, 48);
-      ctx.strokeRect(-5, -24, 10, 48);
+      // Inter-car articulation spine
+      ctx.fillStyle = '#0F172A';
+      ctx.fillRect(-2.2, startY + 2, 4.4, totalLen - 4);
 
+      for (let c = 0; c < cars; c++) {
+        const cy = startY + c * (carLen + gap);
+        ctx.fillStyle = m.isSuburbanEmu ? '#F8FAFC' : '#E2E8F0';
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
+        ctx.lineWidth = 0.6;
+        ctx.fillRect(-carHalfW, cy, carHalfW * 2, carLen);
+        ctx.strokeRect(-carHalfW, cy, carHalfW * 2, carLen);
+
+        // Dual flank line-color waist ribbons
+        ctx.fillStyle = m.color;
+        ctx.fillRect(-carHalfW + 0.3, cy + 0.6, 1.45, carLen - 1.2);
+        ctx.fillRect(carHalfW - 1.75, cy + 0.6, 1.45, carLen - 1.2);
+
+        if (m.isSuburbanEmu) {
+          ctx.fillStyle = '#0072CE';
+          ctx.fillRect(-0.8, cy + 1.0, 1.6, carLen - 2.0);
+        } else {
+          // A-type roof AC units
+          ctx.fillStyle = '#94A3B8';
+          ctx.fillRect(-1.5, cy + carLen * 0.28, 3.0, carLen * 0.44);
+        }
+      }
+
+      if (m.isSuburbanEmu) {
+        // Streamlined aerodynamic C-type EMU noses
+        ctx.fillStyle = '#0072CE';
+        ctx.beginPath();
+        ctx.arc(0, startY, carHalfW, Math.PI, 0);
+        ctx.fill();
+        ctx.fillStyle = '#00A0E9';
+        ctx.beginPath();
+        ctx.arc(0, endY, carHalfW - 0.2, 0, Math.PI);
+        ctx.fill();
+        ctx.fillStyle = '#0F172A';
+        ctx.fillRect(-2.4, startY - 1.6, 4.8, 2.1);
+      } else {
+        // Flat-front subway A-type cabs with line-colored brow
+        ctx.fillStyle = m.color;
+        ctx.fillRect(-carHalfW, startY - 1.8, carHalfW * 2, 2.0);
+        ctx.fillStyle = '#0F172A';
+        ctx.fillRect(-carHalfW + 0.8, startY - 1.2, carHalfW * 2 - 1.6, 1.5);
+      }
+
+      // Headlights & beam (-Y forward)
       ctx.fillStyle = '#FEF08A';
-      ctx.fillRect(-3.5, -23.5, 7, 2.4);
+      ctx.fillRect(-carHalfW + 0.7, startY - 2.4, 1.4, 1.0);
+      ctx.fillRect(carHalfW - 2.1, startY - 2.4, 1.4, 1.0);
+      ctx.fillStyle = '#EF4444';
+      ctx.fillRect(-carHalfW + 0.7, endY + 0.4, 1.4, 1.0);
+      ctx.fillRect(carHalfW - 2.1, endY + 0.4, 1.4, 1.0);
+
       ctx.restore();
     }
     ctx.restore();
   }
 
   private drawApronsAndTaxiways(ctx: CanvasRenderingContext2D, palette: WorldPalette): void {
+    // 1. Apron slabs (base + exact OSM aprons)
     for (const apron of APRONS) {
       ctx.fillStyle = palette.apronBg;
       ctx.beginPath();
@@ -511,32 +564,52 @@ export class HongqiaoRenderer {
       ctx.closePath();
       ctx.fill();
     }
+    for (const apron of OSM_APRONS) {
+      ctx.fillStyle = palette.apronBg;
+      ctx.beginPath();
+      apron.points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      ctx.closePath();
+      ctx.fill();
+    }
 
+    // 2. Real OSM Airport Taxiways (parallel tilted corridors, curved fillets & A1-A4 rapid exits)
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = palette.taxiwayBg;
-    ctx.lineWidth = 28;
-    ctx.beginPath();
-    for (const seg of TAXI_SEGMENTS) {
-      if (seg.isRunwayLink) continue;
-      ctx.moveTo(seg.a.x, seg.a.y);
-      ctx.lineTo(seg.b.x, seg.b.y);
-    }
-    ctx.stroke();
+    const taxiPaths = OSM_TAXIWAYS.length > 0 ? OSM_TAXIWAYS.map((t) => t.points) : [];
 
-    ctx.lineWidth = 24;
-    ctx.beginPath();
-    for (const seg of TAXI_SEGMENTS) {
-      if (!seg.isRunwayLink) continue;
-      ctx.moveTo(seg.a.x, seg.a.y);
-      ctx.lineTo(seg.b.x, seg.b.y);
-    }
-    ctx.stroke();
+    if (taxiPaths.length > 0) {
+      ctx.strokeStyle = palette.taxiwayBg;
+      ctx.lineWidth = 22;
+      ctx.beginPath();
+      for (const pts of taxiPaths) {
+        pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      }
+      ctx.stroke();
 
+      ctx.strokeStyle = palette.taxiLine;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (const pts of taxiPaths) {
+        pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      }
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = palette.taxiwayBg;
+      ctx.lineWidth = 26;
+      ctx.beginPath();
+      for (const seg of TAXI_SEGMENTS) {
+        ctx.moveTo(seg.a.x, seg.a.y);
+        ctx.lineTo(seg.b.x, seg.b.y);
+      }
+      ctx.stroke();
+    }
+
+    // 3. Subtle gate stand lead-in yellow markings + T-stop bars
     ctx.strokeStyle = palette.taxiLine;
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 1.3;
     ctx.beginPath();
     for (const seg of TAXI_SEGMENTS) {
+      if (!seg.name?.startsWith('Stand-')) continue;
       ctx.moveTo(seg.a.x, seg.a.y);
       ctx.lineTo(seg.b.x, seg.b.y);
     }
@@ -552,6 +625,30 @@ export class HongqiaoRenderer {
       ctx.moveTo(g.x + dir * 18, g.y - 9);
       ctx.lineTo(g.x + dir * 18, g.y + 9);
       ctx.stroke();
+    }
+
+    // 4. Crisp taxiway ref labels at medium/close zoom
+    if (this.camera.zoom >= 0.38 && OSM_TAXIWAYS.length > 0) {
+      const seenLabels = new Set<string>();
+      ctx.save();
+      ctx.font = 'bold 13px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const tw of OSM_TAXIWAYS) {
+        if (!tw.ref || seenLabels.has(tw.ref)) continue;
+        seenLabels.add(tw.ref);
+        const mid = tw.points[Math.floor(tw.points.length / 2)];
+        if (!mid) continue;
+        ctx.save();
+        ctx.translate(mid.x, mid.y);
+        ctx.scale(1, -1);
+        ctx.fillStyle = palette.isDark ? 'rgba(15, 23, 42, 0.85)' : 'rgba(255, 255, 255, 0.85)';
+        ctx.fillRect(-13, -8, 26, 16);
+        ctx.fillStyle = '#D97706';
+        ctx.fillText(tw.ref, 0, 0);
+        ctx.restore();
+      }
+      ctx.restore();
     }
   }
 
@@ -889,7 +986,7 @@ export class HongqiaoRenderer {
       const totalLen = carCount * (carLen + gap) - gap;
       const startY = -totalLen / 2;
       const endY = startY + totalLen;
-      const livery = resolveHsrLivery(train.emuModel, train.model);
+      const livery = resolveHsrLivery(train.emuModel, train.emuNos, train.model);
 
       if (isSelected) {
         ctx.strokeStyle = '#F59E0B';
@@ -909,14 +1006,44 @@ export class HongqiaoRenderer {
         ctx.fillRect(-5.4, cy, 10.8, carLen);
         ctx.strokeRect(-5.4, cy, 10.8, carLen);
 
-        // Iconic Fuxing / CRH livery stripe
+        // Twin flank livery waist stripes & dark window trim
         ctx.fillStyle = livery.stripe;
-        ctx.fillRect(-1.4, cy + 0.8, 2.8, carLen - 1.6);
+        ctx.fillRect(-5.1, cy + 0.8, 1.5, carLen - 1.6);
+        ctx.fillRect(3.6, cy + 0.8, 1.5, carLen - 1.6);
 
-        // Coupled center nose divider for 16-car heavy sets
+        ctx.fillStyle = livery.windowTrim;
+        ctx.fillRect(-3.4, cy + 1.4, 0.7, carLen - 2.8);
+        ctx.fillRect(2.7, cy + 1.4, 0.7, carLen - 2.8);
+
+        // Roof spine & secondary stripe
+        ctx.fillStyle = livery.roofTrim;
+        ctx.fillRect(-2.2, cy + 1.2, 4.4, carLen - 2.4);
+        ctx.fillStyle = livery.secondaryStripe;
+        ctx.fillRect(-0.85, cy + 0.8, 1.7, carLen - 1.6);
+
+        // Diamond pantograph wireframes on power cars
+        const hasPantograph = c === 1 || c === 6 || (carCount === 16 && (c === 9 || c === 14));
+        if (hasPantograph) {
+          ctx.strokeStyle = '#0F172A';
+          ctx.lineWidth = 0.85;
+          const py = cy + carLen * 0.5;
+          ctx.beginPath();
+          ctx.moveTo(0, py - 3.6);
+          ctx.lineTo(3.2, py);
+          ctx.lineTo(0, py + 3.6);
+          ctx.lineTo(-3.2, py);
+          ctx.closePath();
+          ctx.stroke();
+        }
+
+        // Distinguish 8+8 coupled double-nose seam vs continuous 16-car consist
         if (carCount === 16 && c === 7) {
-          ctx.fillStyle = livery.nose;
-          ctx.fillRect(-4.6, cy + carLen - 0.5, 9.2, gap + 1.0);
+          ctx.fillStyle = livery.hasDoubleNoseCoupler ? livery.nose : '#475569';
+          ctx.fillRect(-4.6, cy + carLen - 0.6, 9.2, gap + 1.2);
+          if (livery.hasDoubleNoseCoupler) {
+            ctx.fillStyle = '#0F172A';
+            ctx.fillRect(-3.0, cy + carLen - 0.1, 6.0, 1.0);
+          }
         }
       }
 
@@ -926,10 +1053,14 @@ export class HongqiaoRenderer {
       ctx.arc(0, startY, 5.2, Math.PI, 0);
       ctx.fill();
 
-      ctx.fillStyle = livery.stripe;
+      ctx.fillStyle = livery.nose;
       ctx.beginPath();
       ctx.arc(0, endY, 5.0, 0, Math.PI);
       ctx.fill();
+
+      // Nose livery accent
+      ctx.fillStyle = livery.stripe;
+      ctx.fillRect(-1.1, startY - 4.6, 2.2, 4.6);
 
       // Windshield on front cab
       ctx.fillStyle = '#0F172A';
@@ -1410,7 +1541,7 @@ export class HongqiaoRenderer {
         const sp = this.worldToScreen(tr.x, tr.y);
         const carTag = tr.carCount === 16 ? '16编' : '8编';
         const label = `${tr.trainNo} · ${carTag} ${tr.speedKmh > 0 ? `${Math.round(tr.speedKmh)}km/h` : tr.platform}`;
-        const livery = resolveHsrLivery(tr.emuModel, tr.model);
+        const livery = resolveHsrLivery(tr.emuModel, tr.emuNos, tr.model);
         tryPill(
           sp.x,
           sp.y - 18,

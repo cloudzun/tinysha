@@ -24,6 +24,122 @@ export interface AohTimetableSnapshot {
   trains: AohTrainLite[];
 }
 
+export interface HsrLiverySpec {
+  label: string;
+  body: string;
+  roofTrim: string;
+  stripe: string;
+  secondaryStripe: string;
+  nose: string;
+  windowTrim: string;
+  hasDoubleNoseCoupler: boolean;
+}
+
+export function resolveHsrLivery(
+  emuModel: string,
+  emuNos: string[] = [],
+  fallbackModel: 'CR400AF' | 'CR400BF' = 'CR400BF',
+): HsrLiverySpec {
+  const sample = (emuNos[0] || emuModel || fallbackModel).toUpperCase();
+  const model = (emuModel || fallbackModel).toUpperCase();
+  const hasDoubleNoseCoupler = emuNos.length >= 2;
+
+  if (sample.includes('CR400AF-Z') || sample.includes('CR400AF-S') || sample.includes('CR400AFX') || sample.includes('CR400AFZ') || model.includes('AF-Z')) {
+    return {
+      label: '智能复兴号 · 瑞龙智行',
+      body: '#F1F5F9',
+      roofTrim: '#CBD5E1',
+      stripe: '#DC2626',
+      secondaryStripe: '#EA580C',
+      nose: '#991B1B',
+      windowTrim: '#0F172A',
+      hasDoubleNoseCoupler,
+    };
+  }
+  if (model.startsWith('CR400AF') || sample.startsWith('CR400AF')) {
+    return {
+      label: '复兴号 · 飞龙',
+      body: '#F8FAFC',
+      roofTrim: '#E2E8F0',
+      stripe: '#DC2626',
+      secondaryStripe: '#991B1B',
+      nose: '#B91C1C',
+      windowTrim: '#0F172A',
+      hasDoubleNoseCoupler,
+    };
+  }
+  if (sample.includes('CR400BF-Z') || sample.includes('CR400BF-S') || sample.includes('CR400BFX') || sample.includes('CR400BFZ') || model.includes('BF-Z')) {
+    return {
+      label: '智能复兴号 · 龙凤呈祥',
+      body: '#F5F0E6',
+      roofTrim: '#D6D3D1',
+      stripe: '#D97706',
+      secondaryStripe: '#B91C1C',
+      nose: '#92400E',
+      windowTrim: '#1C1917',
+      hasDoubleNoseCoupler,
+    };
+  }
+  if (model.startsWith('CR400BF') || sample.startsWith('CR400BF')) {
+    return {
+      label: '复兴号 · 金凤凰',
+      body: '#FAF7EE',
+      roofTrim: '#E7E5E4',
+      stripe: '#CA8A04',
+      secondaryStripe: '#78350F',
+      nose: '#A16207',
+      windowTrim: '#292524',
+      hasDoubleNoseCoupler,
+    };
+  }
+  if (model.startsWith('CRH380B') || model.startsWith('CRH380C') || model.startsWith('CRH3C') || sample.startsWith('CRH380B') || sample.startsWith('CRH380C')) {
+    return {
+      label: `和谐号 · ${model}`,
+      body: '#FFFFFF',
+      roofTrim: '#E2E8F0',
+      stripe: '#1D4ED8',
+      secondaryStripe: '#1E3A8A',
+      nose: '#FFFFFF',
+      windowTrim: '#0F172A',
+      hasDoubleNoseCoupler,
+    };
+  }
+  if (model.startsWith('CRH380A') || sample.startsWith('CRH380A')) {
+    return {
+      label: `和谐号 · ${model}`,
+      body: '#FFFFFF',
+      roofTrim: '#F1F5F9',
+      stripe: '#0284C7',
+      secondaryStripe: '#0369A1',
+      nose: '#E0F2FE',
+      windowTrim: '#0F172A',
+      hasDoubleNoseCoupler,
+    };
+  }
+  if (model.startsWith('CRH380D') || sample.startsWith('CRH380D')) {
+    return {
+      label: '和谐号 · CRH380D',
+      body: '#F8FAFC',
+      roofTrim: '#CBD5E1',
+      stripe: '#0369A1',
+      secondaryStripe: '#38BDF8',
+      nose: '#FFFFFF',
+      windowTrim: '#1E293B',
+      hasDoubleNoseCoupler,
+    };
+  }
+  return {
+    label: `和谐号 · ${model || 'CRH'}`,
+    body: '#FFFFFF',
+    roofTrim: '#E2E8F0',
+    stripe: '#0EA5E9',
+    secondaryStripe: '#1E3A8A',
+    nose: '#F8FAFC',
+    windowTrim: '#1E3A8A',
+    hasDoubleNoseCoupler,
+  };
+}
+
 export interface HsrBoardRow {
   trainCode: string;
   trainClass: string;
