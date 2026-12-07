@@ -17,12 +17,10 @@ import {
   HIGHWAYS,
   METRO_LINES,
   METRO_STATIONS,
+  NECC_CLOVER,
   OSM_APRONS,
-  OSM_BUILDINGS,
-  OSM_RAIL_LINES,
   OSM_ROAD_LABELS,
   OSM_ROADS,
-  OSM_TAXIWAYS,
   RAIL_TRACKS,
   RUNWAYS,
   TRAFFIC_LIGHTS,
@@ -30,11 +28,27 @@ import {
   type BusHubSpec,
   type EasterEggLandmark,
   type MetroStationMarkerSpec,
-  type OsmRoadWay,
   type Point2D,
 } from '../world/hongqiaoMap';
 import type { RoadVehicle } from '../sim/transitSim';
+import { drawSurroundingLandmarks } from './landmarks';
 import { drawAircraft, drawPushbackTug } from './liveries';
+import {
+  drawActiveTransferRoute,
+  drawSelectedEntityPath,
+  type ActiveTransferOverlay,
+} from './pathOverlay';
+import {
+  boundsIntersect,
+  getCachedCanopies,
+  getCachedSolidBuildings,
+  getIndexedRailLines,
+  getIndexedTaxiways,
+  getRoadBuckets,
+  rebuildRoadBuckets,
+  strokeVisibleRoads,
+  type WorldBounds,
+} from './staticGeometry';
 import { resolvePalette, type TimeOfDayMode, type WorldPalette } from './theme';
 
 export interface CameraState {
@@ -59,6 +73,8 @@ export interface RenderOptions {
   discoveredEggs: Set<string>;
   runwayFlow: RunwayFlow;
   metar: MetarData | null;
+  activeTransfer?: ActiveTransferOverlay | null;
+  singleRunwayMode?: boolean;
 }
 
 export type PickedEntity =
@@ -77,100 +93,26 @@ interface RainDrop {
   spd: number;
 }
 
-const ROAD_BUCKETS = (() => {
-  const tunnel: OsmRoadWay[] = [];
-  const gTertiary: OsmRoadWay[] = [];
-  const gSecondary: OsmRoadWay[] = [];
-  const gPrimary: OsmRoadWay[] = [];
-  const ramps: OsmRoadWay[] = [];
-  const trunk: OsmRoadWay[] = [];
-  const motorway: OsmRoadWay[] = [];
-
-  for (const r of OSM_ROADS) {
-    if (r.layer < 0) {
-      tunnel.push(r);
-    } else if (r.layer >= 1 || r.cls === 'motorway') {
-      if (r.cls === 'ramp') ramps.push(r);
-      else if (r.cls === 'motorway') motorway.push(r);
-      else trunk.push(r);
-    } else if (r.cls === 'primary') {
-      gPrimary.push(r);
-    } else if (r.cls === 'secondary') {
-      gSecondary.push(r);
-    } else {
-      gTertiary.push(r);
-    }
+function getPolylineMidpoint(points: Point2D[]): Point2D {
+  if (points.length <= 1) return points[0] ?? { x: 0, y: 0 };
+  let total = 0;
+  for (let i = 0; i < points.length - 1; i++) {
+    total += Math.hypot(points[i + 1].x - points[i].x, points[i + 1].y - points[i].y);
   }
-  return { tunnel, gTertiary, gSecondary, gPrimary, ramps, trunk, motorway };
-})();
-
-function strokeRoadBatch(ctx: CanvasRenderingContext2D, list: OsmRoadWay[]): void {
-  if (list.length === 0) return;
-  ctx.beginPath();
-  for (const r of list) {
-    for (let i = 0; i < r.points.length; i++) {
-      const p = r.points[i];
-      if (i === 0) ctx.moveTo(p.x, p.y);
-      else ctx.lineTo(p.x, p.y);
+  const half = total * 0.5;
+  let acc = 0;
+  for (let i = 0; i < points.length - 1; i++) {
+    const seg = Math.hypot(points[i + 1].x - points[i].x, points[i + 1].y - points[i].y);
+    if (acc + seg >= half && seg > 1e-6) {
+      const t = (half - acc) / seg;
+      return {
+        x: points[i].x + (points[i + 1].x - points[i].x) * t,
+        y: points[i].y + (points[i + 1].y - points[i].y) * t,
+      };
     }
+    acc += seg;
   }
-  ctx.stroke();
-}
-
-function tracePolygonRings(
-  ctx: CanvasRenderingContext2D,
-  rings: Point2D[][],
-  holes: Point2D[][],
-  offsetX = 0,
-  offsetY = 0,
-): void {
-  ctx.beginPath();
-  for (const ring of rings) {
-    for (let i = 0; i < ring.length; i++) {
-      const p = ring[i];
-      if (i === 0) ctx.moveTo(p.x + offsetX, p.y + offsetY);
-      else ctx.lineTo(p.x + offsetX, p.y + offsetY);
-    }
-    ctx.closePath();
-  }
-  for (const hole of holes) {
-    for (let i = 0; i < hole.length; i++) {
-      const p = hole[i];
-      if (i === 0) ctx.moveTo(p.x + offsetX, p.y + offsetY);
-      else ctx.lineTo(p.x + offsetX, p.y + offsetY);
-    }
-    ctx.closePath();
-  }
-}
-
-function getPolygonBounds(rings: Point2D[][]): {
-  minX: number;
-  maxX: number;
-  minY: number;
-  maxY: number;
-  cx: number;
-  cy: number;
-} {
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (const ring of rings) {
-    for (const p of ring) {
-      if (p.x < minX) minX = p.x;
-      if (p.x > maxX) maxX = p.x;
-      if (p.y < minY) minY = p.y;
-      if (p.y > maxY) maxY = p.y;
-    }
-  }
-  return {
-    minX,
-    maxX,
-    minY,
-    maxY,
-    cx: (minX + maxX) / 2,
-    cy: (minY + maxY) / 2,
-  };
+  return points[Math.floor(points.length / 2)];
 }
 
 export class HongqiaoRenderer {
@@ -380,6 +322,10 @@ export class HongqiaoRenderer {
     return null;
   }
 
+  public onOsmRoadsLoaded(): void {
+    rebuildRoadBuckets();
+  }
+
   public getWorldViewportBounds(): { minX: number; maxX: number; minY: number; maxY: number } {
     const rect = this.canvas.getBoundingClientRect();
     const halfW = (rect.width * 0.5) / this.camera.zoom;
@@ -430,6 +376,11 @@ export class HongqiaoRenderer {
     this.camera.y += (this.camera.targetY - this.camera.y) * damp;
     this.camera.zoom += (this.camera.targetZoom - this.camera.zoom) * damp;
 
+    const viewport = this.getWorldViewportBounds();
+    const cond = opts.metar?.condition;
+    const isLowVis = cond === 'MIST' || cond === 'STORM' || cond === 'RAIN';
+    const singleRunwayMode = Boolean(opts.singleRunwayMode);
+
     const palette = resolvePalette(opts.timeMode, opts.simNowDate);
     const ctx = this.ctx;
     ctx.save();
@@ -448,30 +399,33 @@ export class HongqiaoRenderer {
     // 1. Airfield turf & subtle urban blocks
     this.drawLandAndTurf(ctx, palette);
 
+    // 1b. Surrounding Hongqiao metropolitan landmarks (NECC Clover, CBD Core, BRT 71 corridor)
+    drawSurroundingLandmarks(ctx, palette, viewport, this.camera.zoom, timeSec);
+
     // 2. Subtle underground Metro tunnel bed beneath aprons/buildings
     if (opts.showMetro) {
       this.drawMetroTunnelBed(ctx, palette);
     }
 
-    // 3. Aprons & Taxiways
-    this.drawApronsAndTaxiways(ctx, palette, timeSec, aircraft);
+    // 3. Aprons & Taxiways (viewport-culled + low-visibility centerline lighting)
+    this.drawApronsAndTaxiways(ctx, palette, viewport, timeSec, aircraft, isLowVis);
 
-    // 4. Runways & approach lighting
-    this.drawRunways(ctx, palette, opts.runwayFlow, timeSec);
+    // 4. Runways, low-visibility approach/centerline lighting & single-runway drill markings
+    this.drawRunways(ctx, palette, opts.runwayFlow, timeSec, isLowVis, singleRunwayMode);
 
     // 5. Urban road network, elevated expressways, road traffic, T2 taxi queue & Hub Buses
     if (opts.showRoads) {
-      this.drawHighwaysAndTraffic(ctx, transit, palette, opts.selectedEntityId);
+      this.drawHighwaysAndTraffic(ctx, transit, palette, viewport, opts.selectedEntityId);
     }
 
     // 6. Real OSM Rail Network & 8/16-car HSR trains
-    this.drawRailAndTrains(ctx, transit, palette, opts.selectedEntityId);
+    this.drawRailAndTrains(ctx, transit, palette, viewport, opts.selectedEntityId);
 
     // 7. Solid OSM Buildings (terminals, waiting hall, GTC, bus station, hangars, FBO, towers)
-    this.drawSolidBuildings(ctx, palette, timeSec);
+    this.drawSolidBuildings(ctx, palette, viewport, timeSec);
 
     // 8. Translucent Platform Canopies (rendered AFTER trains so 16 tracks & CR400 sets shine underneath)
-    this.drawPlatformCanopies(ctx, palette);
+    this.drawPlatformCanopies(ctx, palette, viewport);
 
     // 8a. X-Ray Metro Overlay & High-Contrast Trains (above station/terminal roofs so moving trains are crystal clear)
     if (opts.showMetro) {
@@ -489,9 +443,31 @@ export class HongqiaoRenderer {
     // 9. Jetbridges, ground service vehicles & particles
     this.drawJetbridgesAndParticles(ctx, aircraft, particles, transit, palette);
 
+    // 9b. Active selected entity path guidance & interactive air-rail transfer route overlay
+    drawSelectedEntityPath(
+      ctx,
+      opts.selectedEntityId,
+      aircraft,
+      transit,
+      palette,
+      this.camera.zoom,
+      timeSec,
+    );
+    drawActiveTransferRoute(
+      ctx,
+      opts.activeTransfer ?? null,
+      palette,
+      this.camera.zoom,
+      timeSec,
+    );
+
     // 10. Ground Aircraft (below airborne) + pushback tugs
-    const groundPlanes = aircraft.filter((a) => a.phase !== 'APPROACH' && a.phase !== 'CLIMB_OUT');
-    const airPlanes = aircraft.filter((a) => a.phase === 'APPROACH' || a.phase === 'CLIMB_OUT');
+    const groundPlanes = aircraft.filter(
+      (a) => a.phase !== 'APPROACH' && a.phase !== 'CLIMB_OUT' && a.phase !== 'GO_AROUND',
+    );
+    const airPlanes = aircraft.filter(
+      (a) => a.phase === 'APPROACH' || a.phase === 'CLIMB_OUT' || a.phase === 'GO_AROUND',
+    );
 
     for (const ac of groundPlanes) {
       drawPushbackTug(ctx, ac, timeSec);
@@ -508,7 +484,7 @@ export class HongqiaoRenderer {
     // 11. Easter Egg spotter flashes & beacons
     this.drawEasterEggDetails(ctx, aircraft, opts.discoveredEggs, timeSec);
 
-    // 12. Airborne Aircraft (above terminals)
+    // 12. Airborne Aircraft (above terminals, including GO_AROUND)
     for (const ac of airPlanes) {
       drawAircraft(
         ctx,
@@ -893,8 +869,10 @@ export class HongqiaoRenderer {
   private drawApronsAndTaxiways(
     ctx: CanvasRenderingContext2D,
     palette: WorldPalette,
+    viewport: WorldBounds,
     timeSec: number,
     aircraft: AircraftState[],
+    isLowVis: boolean,
   ): void {
     // 1. Apron slabs (base + exact OSM aprons)
     for (const apron of APRONS) {
@@ -912,27 +890,68 @@ export class HongqiaoRenderer {
       ctx.fill();
     }
 
-    // 2. Real OSM Airport Taxiways (parallel tilted corridors, curved fillets & A1-A4 rapid exits)
+    // 2. Real OSM Airport Taxiways (viewport-culled parallel corridors, curved fillets & A1-A4 rapid exits)
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    const taxiPaths = OSM_TAXIWAYS.length > 0 ? OSM_TAXIWAYS.map((t) => t.points) : [];
+    const indexedTaxiways = getIndexedTaxiways();
 
-    if (taxiPaths.length > 0) {
-      ctx.strokeStyle = palette.taxiwayBg;
-      ctx.lineWidth = 22;
-      ctx.beginPath();
-      for (const pts of taxiPaths) {
-        pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-      }
-      ctx.stroke();
+    if (indexedTaxiways.length > 0) {
+      const visibleTaxiways = indexedTaxiways.filter((item) =>
+        boundsIntersect(item.bounds, viewport, 120),
+      );
+      if (visibleTaxiways.length > 0) {
+        ctx.strokeStyle = palette.taxiwayBg;
+        ctx.lineWidth = 22;
+        ctx.beginPath();
+        for (const item of visibleTaxiways) {
+          const pts = item.taxiway.points;
+          ctx.moveTo(pts[0].x, pts[0].y);
+          for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+        }
+        ctx.stroke();
 
-      ctx.strokeStyle = palette.taxiLine;
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      for (const pts of taxiPaths) {
-        pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+        ctx.strokeStyle = palette.taxiLine;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        for (const item of visibleTaxiways) {
+          const pts = item.taxiway.points;
+          ctx.moveTo(pts[0].x, pts[0].y);
+          for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+        }
+        ctx.stroke();
+
+        // ICAO green taxiway centerline guidance lights (lit at night & boosted in low visibility)
+        if (palette.isDark || isLowVis) {
+          ctx.save();
+          ctx.lineCap = 'round';
+          ctx.setLineDash([0.5, 26]);
+          // Soft green LED halo
+          ctx.strokeStyle = isLowVis
+            ? 'rgba(74, 222, 128, 0.44)'
+            : 'rgba(74, 222, 128, 0.24)';
+          ctx.lineWidth = isLowVis ? 6.8 : 4.2;
+          ctx.beginPath();
+          for (const item of visibleTaxiways) {
+            const pts = item.taxiway.points;
+            ctx.moveTo(pts[0].x, pts[0].y);
+            for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+          }
+          ctx.stroke();
+
+          // Bright emerald centerline lamp core
+          ctx.strokeStyle = isLowVis ? '#86EFAC' : '#4ADE80';
+          ctx.lineWidth = isLowVis ? 2.7 : 1.9;
+          ctx.beginPath();
+          for (const item of visibleTaxiways) {
+            const pts = item.taxiway.points;
+            ctx.moveTo(pts[0].x, pts[0].y);
+            for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.restore();
+        }
       }
-      ctx.stroke();
     } else {
       ctx.strokeStyle = palette.taxiwayBg;
       ctx.lineWidth = 26;
@@ -1048,19 +1067,25 @@ export class HongqiaoRenderer {
       ctx.setLineDash([]);
 
       // Alternating amber runway guard lights on both edges of hold bar
-      if (this.camera.zoom >= 0.35) {
+      if (this.camera.zoom >= 0.35 || isLowVis) {
         for (const sideIdx of [0, 1]) {
           const lx = sideIdx === 0 ? -halfW - 2.6 : halfW + 2.6;
           const isLit = sideIdx === wigPhase;
           ctx.fillStyle = '#1E293B';
           ctx.fillRect(lx - 1.8, -1.8, 3.6, 3.6);
+          if (isLit && isLowVis) {
+            ctx.fillStyle = 'rgba(251, 191, 36, 0.42)';
+            ctx.beginPath();
+            ctx.arc(lx, 0, 4.8, 0, Math.PI * 2);
+            ctx.fill();
+          }
           ctx.fillStyle = isLit
             ? '#FBBF24'
             : palette.isDark
               ? 'rgba(120, 53, 15, 0.55)'
               : 'rgba(180, 83, 9, 0.35)';
           ctx.beginPath();
-          ctx.arc(lx, 0, isLit ? 2.1 : 1.3, 0, Math.PI * 2);
+          ctx.arc(lx, 0, isLit ? (isLowVis ? 2.6 : 2.1) : 1.3, 0, Math.PI * 2);
           ctx.fill();
         }
       }
@@ -1068,25 +1093,26 @@ export class HongqiaoRenderer {
       ctx.restore();
     }
 
-    // 4. Crisp taxiway ref labels at medium/close zoom
-    if (this.camera.zoom >= 0.38 && OSM_TAXIWAYS.length > 0) {
+    // 4. Crisp taxiway ref labels at medium/close zoom (viewport-culled)
+    if (this.camera.zoom >= 0.38 && indexedTaxiways.length > 0) {
       const seenLabels = new Set<string>();
       ctx.save();
       ctx.font = 'bold 13px monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      for (const tw of OSM_TAXIWAYS) {
-        if (!tw.ref || seenLabels.has(tw.ref)) continue;
-        seenLabels.add(tw.ref);
-        const mid = tw.points[Math.floor(tw.points.length / 2)];
-        if (!mid) continue;
+      for (const item of indexedTaxiways) {
+        const ref = item.taxiway.ref;
+        if (!ref || seenLabels.has(ref)) continue;
+        if (!boundsIntersect(item.bounds, viewport, 120)) continue;
+        seenLabels.add(ref);
+        const mid = item.midPoint;
         ctx.save();
         ctx.translate(mid.x, mid.y);
         ctx.scale(1, -1);
         ctx.fillStyle = palette.isDark ? 'rgba(15, 23, 42, 0.85)' : 'rgba(255, 255, 255, 0.85)';
         ctx.fillRect(-13, -8, 26, 16);
         ctx.fillStyle = '#D97706';
-        ctx.fillText(tw.ref, 0, 0);
+        ctx.fillText(ref, 0, 0);
         ctx.restore();
       }
       ctx.restore();
@@ -1098,7 +1124,12 @@ export class HongqiaoRenderer {
     palette: WorldPalette,
     flow: RunwayFlow,
     timeSec: number,
+    isLowVis: boolean,
+    singleRunwayMode: boolean,
   ): void {
+    const eastRunwayId = RUNWAYS[0]?.id ?? '18L/36R';
+    const westRunwayId = RUNWAYS[1]?.id ?? '18R/36L';
+
     for (const rwy of RUNWAYS) {
       const dx = rwy.southEnd.x - rwy.northEnd.x;
       const dy = rwy.southEnd.y - rwy.northEnd.y;
@@ -1106,6 +1137,10 @@ export class HongqiaoRenderer {
       const midX = (rwy.northEnd.x + rwy.southEnd.x) / 2;
       const midY = (rwy.northEnd.y + rwy.southEnd.y) / 2;
       const angle = Math.atan2(dx, -dy);
+      const isClosedEast = singleRunwayMode && rwy.id === eastRunwayId;
+      const isActiveLanding = singleRunwayMode
+        ? rwy.id === westRunwayId
+        : rwy.id === eastRunwayId;
 
       ctx.save();
       ctx.translate(midX, midY);
@@ -1189,7 +1224,7 @@ export class HongqiaoRenderer {
       }
 
       // 4-light PAPI units (2 White outboard, 2 Red inboard = on 3.0° glidepath) on active landing runway
-      if (rwy.id === '18L/36R') {
+      if (isActiveLanding) {
         const isNorthFlow = flow === 'NORTH_36';
         const papiY = isNorthFlow ? thrSouthY + 300 : thrNorthY - 300;
         const innerX = isNorthFlow ? -rwy.width / 2 - 11 : rwy.width / 2 + 11;
@@ -1199,28 +1234,106 @@ export class HongqiaoRenderer {
           const isRed = idx < 2;
           ctx.fillStyle = '#0F172A';
           ctx.fillRect(lx - 2.3, papiY - 2.3, 4.6, 4.6);
+          if (isLowVis || palette.isDark) {
+            ctx.fillStyle = isRed
+              ? 'rgba(239, 68, 68, 0.38)'
+              : 'rgba(255, 255, 255, 0.36)';
+            ctx.beginPath();
+            ctx.arc(lx, papiY, isLowVis ? 4.4 : 3.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
           ctx.fillStyle = isRed ? '#EF4444' : '#FFFFFF';
           ctx.beginPath();
-          ctx.arc(lx, papiY, 1.8, 0, Math.PI * 2);
+          ctx.arc(lx, papiY, isLowVis ? 2.2 : 1.8, 0, Math.PI * 2);
           ctx.fill();
         }
       }
 
-      if (palette.isDark) {
-        ctx.fillStyle = '#FEF08A';
+      // Runway Edge, Centerline, Threshold & Approach Lighting (always active at night OR daytime MIST/RAIN/STORM)
+      if (!isClosedEast && (palette.isDark || isLowVis)) {
+        const edgeGlowR = isLowVis ? 4.6 : 3.0;
+        const edgeCoreSize = isLowVis ? 3.2 : 2.5;
+
+        // Runway edge lights
+        if (isLowVis) {
+          ctx.fillStyle = 'rgba(254, 240, 138, 0.32)';
+          for (let y = -len / 2 + 40; y <= len / 2 - 40; y += 65) {
+            ctx.beginPath();
+            ctx.arc(-rwy.width / 2 - 0.2, y + 1.2, edgeGlowR, 0, Math.PI * 2);
+            ctx.arc(rwy.width / 2 + 0.2, y + 1.2, edgeGlowR, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.fillStyle = isLowVis ? '#FEF9C3' : '#FEF08A';
         for (let y = -len / 2 + 40; y <= len / 2 - 40; y += 65) {
-          ctx.fillRect(-rwy.width / 2 - 1.5, y, 2.5, 2.5);
-          ctx.fillRect(rwy.width / 2 - 1, y, 2.5, 2.5);
+          ctx.fillRect(-rwy.width / 2 - 1.6, y, edgeCoreSize, edgeCoreSize);
+          ctx.fillRect(rwy.width / 2 - 1.2, y, edgeCoreSize, edgeCoreSize);
         }
 
-        if (rwy.id === '18L/36R') {
+        // Runway centerline lights (ICAO embedded white/warm-white LEDs, boosted in low visibility)
+        if (isLowVis) {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
+          for (let y = thrSouthY + 35; y <= thrNorthY - 35; y += 55) {
+            ctx.beginPath();
+            ctx.arc(0, y, 4.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.fillStyle = isLowVis ? '#FFFFFF' : 'rgba(254, 249, 195, 0.85)';
+        for (let y = thrSouthY + 35; y <= thrNorthY - 35; y += 55) {
+          ctx.beginPath();
+          ctx.arc(0, y, isLowVis ? 2.1 : 1.35, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Active landing runway threshold green bar + ALS approach barrettes + sequenced flashing "rabbit"
+        if (isActiveLanding) {
           const approachSide = flow === 'NORTH_36' ? -1 : 1;
+          const activeThrY = flow === 'NORTH_36' ? thrSouthY : thrNorthY;
+
+          // Green threshold light row
+          ctx.fillStyle = isLowVis ? '#4ADE80' : '#22C55E';
+          for (let lx = -rwy.width / 2 + 4; lx <= rwy.width / 2 - 4; lx += 7) {
+            ctx.beginPath();
+            ctx.arc(lx, activeThrY, isLowVis ? 2.3 : 1.7, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // 300m approach decision crossbar (especially vivid in low visibility)
+          const crossY = approachSide * (len / 2 + 300);
+          ctx.strokeStyle = isLowVis
+            ? 'rgba(255, 255, 255, 0.85)'
+            : 'rgba(254, 240, 138, 0.55)';
+          ctx.lineWidth = isLowVis ? 3.2 : 2.0;
+          ctx.beginPath();
+          ctx.moveTo(-22, crossY);
+          ctx.lineTo(22, crossY);
+          ctx.stroke();
+
+          // Approach centerline light bars + sequenced flashing rabbit strobe
           const rabbitStep = Math.floor(timeSec * 12) % 10;
           for (let k = 0; k < 10; k++) {
             const ly = approachSide * (len / 2 + 40 + (9 - k) * 45);
-            ctx.fillStyle = k === rabbitStep ? '#FFFFFF' : 'rgba(254, 240, 138, 0.35)';
+            const isRabbit = k === rabbitStep;
+
+            if (isLowVis || isRabbit) {
+              ctx.fillStyle = isRabbit
+                ? isLowVis
+                  ? 'rgba(255, 255, 255, 0.55)'
+                  : 'rgba(255, 255, 255, 0.35)'
+                : 'rgba(254, 240, 138, 0.34)';
+              ctx.beginPath();
+              ctx.arc(0, ly, isRabbit ? (isLowVis ? 11.5 : 8.0) : 5.4, 0, Math.PI * 2);
+              ctx.fill();
+            }
+
+            ctx.fillStyle = isRabbit
+              ? '#FFFFFF'
+              : isLowVis
+                ? 'rgba(254, 240, 138, 0.92)'
+                : 'rgba(254, 240, 138, 0.42)';
             ctx.beginPath();
-            ctx.arc(0, ly, k === rabbitStep ? 4.5 : 2.2, 0, Math.PI * 2);
+            ctx.arc(0, ly, isRabbit ? (isLowVis ? 5.6 : 4.5) : isLowVis ? 3.1 : 2.2, 0, Math.PI * 2);
             ctx.fill();
           }
         }
@@ -1235,6 +1348,37 @@ export class HongqiaoRenderer {
       ctx.fillText(rwy.northId, 0, -(thrNorthY - 76));
       ctx.fillText(rwy.southId, 0, -(thrSouthY + 76));
       ctx.restore();
+
+      // Single-runway drill: ICAO closed-runway aviation yellow "X" markings at east runway (RUNWAYS[0]) N/S entrances
+      if (isClosedEast) {
+        ctx.save();
+        ctx.lineCap = 'square';
+        const xHalfW = Math.min(18, rwy.width * 0.4);
+        const xHalfH = 34;
+        const closedCentersY = [thrSouthY + 62, 0, thrNorthY - 62];
+        for (const cy of closedCentersY) {
+          // Dark high-contrast outline
+          ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
+          ctx.lineWidth = 11.5;
+          ctx.beginPath();
+          ctx.moveTo(-xHalfW, cy - xHalfH);
+          ctx.lineTo(xHalfW, cy + xHalfH);
+          ctx.moveTo(xHalfW, cy - xHalfH);
+          ctx.lineTo(-xHalfW, cy + xHalfH);
+          ctx.stroke();
+
+          // ICAO Aviation Yellow X fill
+          ctx.strokeStyle = '#FACC15';
+          ctx.lineWidth = 7.2;
+          ctx.beginPath();
+          ctx.moveTo(-xHalfW, cy - xHalfH);
+          ctx.lineTo(xHalfW, cy + xHalfH);
+          ctx.moveTo(xHalfW, cy - xHalfH);
+          ctx.lineTo(-xHalfW, cy + xHalfH);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
 
       ctx.restore();
     }
@@ -1266,6 +1410,7 @@ export class HongqiaoRenderer {
     ctx: CanvasRenderingContext2D,
     transit: HongqiaoTransitSimulator,
     palette: WorldPalette,
+    viewport: WorldBounds,
     selectedId: string | null,
   ): void {
     ctx.save();
@@ -1273,39 +1418,40 @@ export class HongqiaoRenderer {
     ctx.lineJoin = 'round';
 
     const hasOsmRoads = OSM_ROADS.length > 0;
+    const roadBuckets = hasOsmRoads ? getRoadBuckets() : null;
     const groundDeck = palette.isDark ? '#1D293B' : '#8E9BAE';
     const groundCurb = palette.isDark ? '#334155' : '#64748B';
 
-    if (hasOsmRoads) {
+    if (roadBuckets) {
       // Pass 1: Underground / sunken tunnel links
       ctx.save();
       ctx.strokeStyle = palette.isDark ? 'rgba(15, 23, 42, 0.72)' : 'rgba(71, 85, 105, 0.32)';
       ctx.lineWidth = 8.5;
       ctx.setLineDash([8, 6]);
-      strokeRoadBatch(ctx, ROAD_BUCKETS.tunnel);
+      strokeVisibleRoads(ctx, roadBuckets.tunnel, viewport, 80);
       ctx.setLineDash([]);
       ctx.restore();
 
       // Pass 2: Ground urban arterial network (tertiary -> secondary -> primary)
       const groundGroups = [
-        { list: ROAD_BUCKETS.gTertiary, width: 7.5, dash: false },
-        { list: ROAD_BUCKETS.gSecondary, width: 10.5, dash: true },
-        { list: ROAD_BUCKETS.gPrimary, width: 13.5, dash: true },
+        { list: roadBuckets.gTertiary, width: 7.5, dash: false },
+        { list: roadBuckets.gSecondary, width: 10.5, dash: true },
+        { list: roadBuckets.gPrimary, width: 13.5, dash: true },
       ];
       for (const grp of groundGroups) {
         ctx.strokeStyle = groundCurb;
         ctx.lineWidth = grp.width + 2.4;
-        strokeRoadBatch(ctx, grp.list);
+        strokeVisibleRoads(ctx, grp.list, viewport, 80);
 
         ctx.strokeStyle = groundDeck;
         ctx.lineWidth = grp.width;
-        strokeRoadBatch(ctx, grp.list);
+        strokeVisibleRoads(ctx, grp.list, viewport, 80);
 
         if (grp.dash) {
           ctx.strokeStyle = palette.isDark ? 'rgba(226, 232, 240, 0.25)' : 'rgba(255, 255, 255, 0.45)';
           ctx.lineWidth = 0.9;
           ctx.setLineDash([9, 9]);
-          strokeRoadBatch(ctx, grp.list);
+          strokeVisibleRoads(ctx, grp.list, viewport, 80);
           ctx.setLineDash([]);
         }
       }
@@ -1449,11 +1595,11 @@ export class HongqiaoRenderer {
     }
 
     // Pass 4: Elevated Interchange Ramps & Expressways (with SE viaduct drop shadow)
-    if (hasOsmRoads) {
+    if (roadBuckets) {
       const elevatedGroups = [
-        { list: ROAD_BUCKETS.ramps, width: 9.5, dash: false },
-        { list: ROAD_BUCKETS.trunk, width: 15, dash: true },
-        { list: ROAD_BUCKETS.motorway, width: 17.5, dash: true },
+        { list: roadBuckets.ramps, width: 9.5, dash: false },
+        { list: roadBuckets.trunk, width: 15, dash: true },
+        { list: roadBuckets.motorway, width: 17.5, dash: true },
       ];
       for (const grp of elevatedGroups) {
         if (grp.list.length === 0) continue;
@@ -1462,25 +1608,25 @@ export class HongqiaoRenderer {
         ctx.translate(5, -5);
         ctx.strokeStyle = palette.isDark ? 'rgba(0, 0, 0, 0.56)' : 'rgba(15, 23, 42, 0.28)';
         ctx.lineWidth = grp.width + 4.5;
-        strokeRoadBatch(ctx, grp.list);
+        strokeVisibleRoads(ctx, grp.list, viewport, 80);
         ctx.restore();
 
         // Viaduct concrete parapet edge
         ctx.strokeStyle = palette.highwayEdge;
         ctx.lineWidth = grp.width + 3.2;
-        strokeRoadBatch(ctx, grp.list);
+        strokeVisibleRoads(ctx, grp.list, viewport, 80);
 
         // Viaduct asphalt deck
         ctx.strokeStyle = palette.highwayBg;
         ctx.lineWidth = grp.width;
-        strokeRoadBatch(ctx, grp.list);
+        strokeVisibleRoads(ctx, grp.list, viewport, 80);
 
         // Center divider / lane dash
         if (grp.dash) {
           ctx.strokeStyle = 'rgba(253, 224, 71, 0.52)';
           ctx.lineWidth = 1.1;
           ctx.setLineDash([12, 12]);
-          strokeRoadBatch(ctx, grp.list);
+          strokeVisibleRoads(ctx, grp.list, viewport, 80);
           ctx.setLineDash([]);
         }
       }
@@ -1498,15 +1644,21 @@ export class HongqiaoRenderer {
     ctx: CanvasRenderingContext2D,
     transit: HongqiaoTransitSimulator,
     palette: WorldPalette,
+    viewport: WorldBounds,
     selectedId: string | null,
   ): void {
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    // 1. Real OSM Rail Corridor Ballast Bed
+    const visibleRails = getIndexedRailLines().filter((item) =>
+      boundsIntersect(item.bounds, viewport, 120),
+    );
+
+    // 1. Real OSM Rail Corridor Ballast Bed (viewport-culled)
     ctx.strokeStyle = palette.railBed;
-    for (const rail of OSM_RAIL_LINES) {
+    for (const item of visibleRails) {
+      const rail = item.rail;
       if (rail.kind === 'hsr_yard') continue;
       ctx.lineWidth = rail.kind === 'hsr_main' ? 10 : 8;
       ctx.beginPath();
@@ -1523,41 +1675,45 @@ export class HongqiaoRenderer {
       ctx.stroke();
     }
 
-    // 3. Real OSM Rail Steel Tracks (yard -> platform -> main)
-    const yardRails = OSM_RAIL_LINES.filter((r) => r.kind === 'hsr_yard');
-    const platformRails = OSM_RAIL_LINES.filter((r) => r.kind === 'hsr_platform');
-    const mainRails = OSM_RAIL_LINES.filter((r) => r.kind === 'hsr_main');
+    // 3. Real OSM Rail Steel Tracks (yard -> platform -> main, viewport-culled)
+    const yardRails = visibleRails.filter((item) => item.rail.kind === 'hsr_yard');
+    const platformRails = visibleRails.filter((item) => item.rail.kind === 'hsr_platform');
+    const mainRails = visibleRails.filter((item) => item.rail.kind === 'hsr_main');
 
     ctx.strokeStyle = palette.isDark ? '#475569' : '#64748B';
     ctx.lineWidth = 1.0;
-    for (const r of yardRails) {
+    for (const item of yardRails) {
+      const pts = item.rail.points;
       ctx.beginPath();
-      r.points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.stroke();
     }
 
     ctx.strokeStyle = palette.isDark ? '#64748B' : '#475569';
     ctx.lineWidth = 1.6;
-    for (const r of platformRails) {
+    for (const item of platformRails) {
+      const pts = item.rail.points;
       ctx.beginPath();
-      r.points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.stroke();
     }
 
     ctx.strokeStyle = palette.isDark ? '#94A3B8' : '#334155';
     ctx.lineWidth = 2.4;
-    for (const r of mainRails) {
+    for (const item of mainRails) {
+      const pts = item.rail.points;
       ctx.beginPath();
-      r.points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.stroke();
     }
 
     // Track center rail sheen on main lines
     ctx.strokeStyle = palette.isDark ? 'rgba(226, 232, 240, 0.35)' : 'rgba(255, 255, 255, 0.45)';
     ctx.lineWidth = 0.7;
-    for (const r of mainRails) {
+    for (const item of mainRails) {
+      const pts = item.rail.points;
       ctx.beginPath();
-      r.points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.stroke();
     }
 
@@ -1685,27 +1841,17 @@ export class HongqiaoRenderer {
   private drawSolidBuildings(
     ctx: CanvasRenderingContext2D,
     palette: WorldPalette,
+    viewport: WorldBounds,
     timeSec: number,
   ): void {
-    const solidBuildings = OSM_BUILDINGS.filter((b) => b.kind !== 'canopy');
-    for (const b of solidBuildings) {
-      if (b.rings.length === 0) continue;
+    const solidBuildings = getCachedSolidBuildings();
+    for (const cb of solidBuildings) {
+      if (!boundsIntersect(cb.bounds, viewport, 120)) continue;
+      const b = cb.building;
 
-      const sh =
-        b.kind === 'tower'
-          ? 18
-          : b.kind === 'station'
-            ? 15
-            : b.kind === 'terminal'
-              ? 13
-              : b.kind === 'hangar'
-                ? 11
-                : 9;
-
-      // Directional SE Drop Shadow (with evenodd holes support)
+      // Directional SE Drop Shadow (precomputed Path2D with evenodd holes support)
       ctx.fillStyle = palette.buildingShadow;
-      tracePolygonRings(ctx, b.rings, b.holes, sh, -sh);
-      ctx.fill('evenodd');
+      ctx.fill(cb.shadowPath, 'evenodd');
 
       // Architectural roof fill
       let fill = palette.terminalRoof;
@@ -1728,12 +1874,11 @@ export class HongqiaoRenderer {
       ctx.save();
       ctx.globalAlpha = alpha;
       ctx.fillStyle = fill;
-      tracePolygonRings(ctx, b.rings, b.holes);
-      ctx.fill('evenodd');
+      ctx.fill(cb.fillPath, 'evenodd');
       ctx.globalAlpha = 1;
 
-      // Clipped structural skylight / truss ribbing inside footprint
-      const bounds = getPolygonBounds(b.rings);
+      // Clipped structural skylight / truss ribbing inside cached footprint
+      const { bounds, cx, cy } = cb;
       const spanX = bounds.maxX - bounds.minX;
       const spanY = bounds.maxY - bounds.minY;
 
@@ -1745,8 +1890,7 @@ export class HongqiaoRenderer {
         b.kind === 'hangar'
       ) {
         ctx.save();
-        tracePolygonRings(ctx, b.rings, b.holes);
-        ctx.clip('evenodd');
+        ctx.clip(cb.fillPath, 'evenodd');
 
         if (b.kind === 'hub') {
           ctx.fillStyle = palette.isDark
@@ -1778,7 +1922,7 @@ export class HongqiaoRenderer {
           ctx.fillStyle = palette.isDark
             ? 'rgba(56, 189, 248, 0.11)'
             : 'rgba(186, 230, 253, 0.35)';
-          ctx.fillRect(bounds.cx - spanX * 0.25, bounds.cy - spanY * 0.32, spanX * 0.5, spanY * 0.64);
+          ctx.fillRect(cx - spanX * 0.25, cy - spanY * 0.32, spanX * 0.5, spanY * 0.64);
         }
         ctx.restore();
       }
@@ -1791,28 +1935,27 @@ export class HongqiaoRenderer {
             ? 'rgba(148, 163, 184, 0.4)'
             : 'rgba(15, 23, 42, 0.22)';
       ctx.lineWidth = b.kind === 'fbo' ? 1.8 : 1.5;
-      tracePolygonRings(ctx, b.rings, b.holes);
-      ctx.stroke();
+      ctx.stroke(cb.fillPath);
 
       // Tower spire & radar sweep
       if (b.kind === 'tower') {
         ctx.fillStyle = palette.isDark ? '#38BDF8' : '#0EA5E9';
         ctx.beginPath();
-        ctx.arc(bounds.cx, bounds.cy, 11, 0, Math.PI * 2);
+        ctx.arc(cx, cy, 11, 0, Math.PI * 2);
         ctx.fill();
 
         ctx.strokeStyle = palette.isDark ? 'rgba(56, 189, 248, 0.55)' : 'rgba(14, 165, 233, 0.45)';
         ctx.lineWidth = 1.4;
         ctx.beginPath();
-        ctx.arc(bounds.cx, bounds.cy, 16, 0, Math.PI * 2);
+        ctx.arc(cx, cy, 16, 0, Math.PI * 2);
         ctx.stroke();
 
         const ang = timeSec * 1.9;
         ctx.strokeStyle = '#FACC15';
         ctx.lineWidth = 2.2;
         ctx.beginPath();
-        ctx.moveTo(bounds.cx, bounds.cy);
-        ctx.lineTo(bounds.cx + Math.cos(ang) * 16, bounds.cy + Math.sin(ang) * 16);
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.cos(ang) * 16, cy + Math.sin(ang) * 16);
         ctx.stroke();
       }
 
@@ -1820,27 +1963,30 @@ export class HongqiaoRenderer {
     }
   }
 
-  private drawPlatformCanopies(ctx: CanvasRenderingContext2D, palette: WorldPalette): void {
-    const canopies = OSM_BUILDINGS.filter((b) => b.kind === 'canopy');
-    for (const b of canopies) {
-      if (b.rings.length === 0) continue;
+  private drawPlatformCanopies(
+    ctx: CanvasRenderingContext2D,
+    palette: WorldPalette,
+    viewport: WorldBounds,
+  ): void {
+    const canopies = getCachedCanopies();
+    for (const cb of canopies) {
+      if (!boundsIntersect(cb.bounds, viewport, 120)) continue;
+      const b = cb.building;
 
       ctx.save();
       // Semi-transparent glass canopy (~0.40 opacity) so 16 tracks & CR400 trains shine through
       ctx.fillStyle = palette.isDark
         ? 'rgba(56, 189, 248, 0.16)'
         : 'rgba(226, 232, 240, 0.42)';
-      tracePolygonRings(ctx, b.rings, b.holes);
-      ctx.fill('evenodd');
+      ctx.fill(cb.fillPath, 'evenodd');
 
       // Clipped steel arched roof ribs
-      const bounds = getPolygonBounds(b.rings);
+      const { bounds } = cb;
       const spanX = bounds.maxX - bounds.minX;
       const spanY = bounds.maxY - bounds.minY;
 
       ctx.save();
-      tracePolygonRings(ctx, b.rings, b.holes);
-      ctx.clip('evenodd');
+      ctx.clip(cb.fillPath, 'evenodd');
 
       ctx.strokeStyle = palette.isDark
         ? 'rgba(148, 163, 184, 0.28)'
@@ -1866,8 +2012,7 @@ export class HongqiaoRenderer {
         ? 'rgba(125, 211, 252, 0.34)'
         : 'rgba(71, 85, 105, 0.34)';
       ctx.lineWidth = 1.0;
-      tracePolygonRings(ctx, b.rings, b.holes);
-      ctx.stroke();
+      ctx.stroke(cb.fillPath);
 
       ctx.restore();
     }
@@ -2199,12 +2344,19 @@ export class HongqiaoRenderer {
       return rect;
     };
 
-    // 1. Aircraft tags (selected & special liveries win collisions)
+    // 1. Aircraft tags (selected, GO_AROUND & special liveries win collisions)
     const tagPriority = (ac: AircraftState): number =>
-      ac.id === opts.selectedEntityId ? 0 : ac.isC919Special || ac.specialLivery ? 1 : 2;
+      ac.id === opts.selectedEntityId
+        ? 0
+        : ac.phase === 'GO_AROUND'
+          ? 1
+          : ac.isC919Special || ac.specialLivery
+            ? 2
+            : 3;
     const tagOrder = [...aircraft].sort((a, b) => tagPriority(a) - tagPriority(b));
     for (const ac of tagOrder) {
       const isSpecial = ac.isC919Special || Boolean(ac.specialLivery);
+      const isGoAround = ac.phase === 'GO_AROUND';
       if (ac.phase === 'PARKED' && !isSpecial && ac.id !== opts.selectedEntityId && this.camera.zoom < 0.65) {
         continue;
       }
@@ -2220,23 +2372,30 @@ export class HongqiaoRenderer {
               : ac.specialLivery === 'BIZJET'
                 ? 'G650'
                 : ac.model;
-      const tag = isSpecial ? `★ ${ac.flightNumber} ${badgeSuffix}` : `${ac.flightNumber} · ${ac.model}`;
+      const tag = isGoAround
+        ? `⚠ ${ac.flightNumber} 复飞`
+        : isSpecial
+          ? `★ ${ac.flightNumber} ${badgeSuffix}`
+          : `${ac.flightNumber} · ${ac.model}`;
       const bg =
         ac.id === opts.selectedEntityId
           ? 'rgba(14, 165, 233, 0.94)'
-          : ac.specialLivery === 'MU_CIIE'
-            ? 'rgba(219, 39, 119, 0.9)'
-            : ac.specialLivery === 'MU_DISNEY'
-              ? 'rgba(139, 92, 246, 0.9)'
-              : ac.specialLivery === 'HO_PEONY'
-                ? 'rgba(157, 23, 77, 0.9)'
-                : ac.specialLivery === 'BIZJET'
-                  ? 'rgba(15, 23, 42, 0.9)'
-                  : ac.isC919Special
-                    ? 'rgba(245, 158, 11, 0.92)'
-                    : palette.pillBg;
-      const fg = isSpecial || ac.id === opts.selectedEntityId ? '#FFFFFF' : palette.labelText;
-      tryPill(sp.x, sp.y - 20, tag, bg, palette.pillBorder, fg);
+          : isGoAround
+            ? 'rgba(244, 63, 94, 0.94)'
+            : ac.specialLivery === 'MU_CIIE'
+              ? 'rgba(219, 39, 119, 0.9)'
+              : ac.specialLivery === 'MU_DISNEY'
+                ? 'rgba(139, 92, 246, 0.9)'
+                : ac.specialLivery === 'HO_PEONY'
+                  ? 'rgba(157, 23, 77, 0.9)'
+                  : ac.specialLivery === 'BIZJET'
+                    ? 'rgba(15, 23, 42, 0.9)'
+                    : ac.isC919Special
+                      ? 'rgba(245, 158, 11, 0.92)'
+                      : palette.pillBg;
+      const fg = isGoAround || isSpecial || ac.id === opts.selectedEntityId ? '#FFFFFF' : palette.labelText;
+      const border = isGoAround ? '#FDA4AF' : palette.pillBorder;
+      tryPill(sp.x, sp.y - 20, tag, bg, border, fg);
     }
 
     // 2. HSR train tags (selected train gets collision priority)
@@ -2300,6 +2459,33 @@ export class HongqiaoRenderer {
       }
     }
 
+    // 4a. Active interactive air-rail transfer summary badge at route midpoint
+    const activeTr = opts.activeTransfer;
+    if (activeTr && activeTr.points.length >= 2) {
+      const mid = getPolylineMidpoint(activeTr.points);
+      const sp = this.worldToScreen(mid.x, mid.y);
+      const riskBg =
+        activeTr.riskLevel === 'ROSE'
+          ? 'rgba(136, 19, 55, 0.95)'
+          : activeTr.riskLevel === 'AMBER'
+            ? 'rgba(120, 53, 15, 0.95)'
+            : 'rgba(6, 78, 59, 0.95)';
+      const riskBorder =
+        activeTr.riskLevel === 'ROSE'
+          ? '#F43F5E'
+          : activeTr.riskLevel === 'AMBER'
+            ? '#F59E0B'
+            : '#22C55E';
+      tryPill(
+        sp.x,
+        sp.y - 16,
+        `🚶 ${activeTr.routeSummary} · 约${activeTr.walkMin}分 (${activeTr.riskLabel})`,
+        riskBg,
+        riskBorder,
+        '#FFFFFF',
+      );
+    }
+
     // 4b. Transfer Corridor tags
     if (opts.showTransfers) {
       for (const corr of TRANSFER_CORRIDORS) {
@@ -2350,14 +2536,19 @@ export class HongqiaoRenderer {
       }
     }
 
-    // 5. Landmark labels last
+    // 5. Landmark labels last (including distant NECC Four-Leaf Clover)
     const landmarks = [
       { label: '上海虹桥站 · 16站台30线', x: -1710, y: -220 },
       { label: '虹桥 T2 航站楼', x: -925, y: -220 },
       { label: '虹桥 T1 航站楼', x: 785, y: -200 },
       { label: '公务机基地 FBO', x: -760, y: -1310 },
+      { label: '国家会展中心 · 四叶草', x: NECC_CLOVER.center.x, y: NECC_CLOVER.center.y },
       { label: '36L / 18R', x: -275, y: 1310 },
-      { label: '36R / 18L', x: 19, y: 1510 },
+      {
+        label: opts.singleRunwayMode ? '36R / 18L · 单跑道演练关闭' : '36R / 18L',
+        x: 19,
+        y: 1510,
+      },
     ];
     for (const lm of landmarks) {
       const sp = this.worldToScreen(lm.x, lm.y);
