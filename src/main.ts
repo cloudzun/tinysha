@@ -1,24 +1,28 @@
 import './style.css';
 import { AirfieldSoundscape } from './audio/soundscape';
 import { getBusBoardRows } from './data/busSchedule';
-import { fetchAohTimetable, getHsrBoardRows, type AohTrainLite } from './data/hsrTrains';
+import { fetchAohTimetable, getHsrBoardRows, getShanghaiMinutesOfDay, type AohTrainLite } from './data/hsrTrains';
 import { LiveSourceManager, loadDataSourceConfig } from './data/liveSources';
 import { fetchZsssMetar, type MetarData, type RunwayFlow } from './data/metar';
 import { getMetroStationBoard } from './data/metroSchedule';
 import type { AircraftState } from './data/provider';
 import type { FidsFlightRow } from './data/schedule';
+import { findTransfersForAircraft, findTransfersForHsr } from './data/transferHelper';
 import { fetchTailLocation, type VariFlightLocation } from './data/variflight';
+import { HongqiaoMinimapRenderer } from './render/minimap';
 import { HongqiaoRenderer, type PickedEntity } from './render/renderer';
 import type { TimeOfDayMode } from './render/theme';
 import { HongqiaoFlightSimulator } from './sim/flightSim';
+import { GATES } from './sim/taxiGraph';
 import { HongqiaoTransitSimulator } from './sim/transitSim';
-import { TinyShaHud } from './ui/hud';
+import { TinyShaHud, type HubTelemetrySnapshot } from './ui/hud';
 import { ARP_LAT, ARP_LON, CAMERA_PRESETS, EASTER_EGGS } from './world/hongqiaoMap';
 
 const canvas = document.getElementById('world-canvas') as HTMLCanvasElement;
 const hudRoot = document.getElementById('hud-root') as HTMLElement;
 
 const renderer = new HongqiaoRenderer(canvas);
+const minimapRenderer = new HongqiaoMinimapRenderer();
 const flightSim = new HongqiaoFlightSimulator('NORTH_36');
 const transitSim = new HongqiaoTransitSimulator();
 const soundscape = new AirfieldSoundscape();
@@ -27,10 +31,18 @@ let metar: MetarData | null = null;
 let manualFlowOverride: RunwayFlow | null = null;
 let timeMode: TimeOfDayMode = 'auto';
 let simSpeed = 1;
+let simClockOffsetMs = 0;
+let isSimTimeCustom = false;
+let isPaused = false;
+let pausedSimMs = Date.now();
 let showMetro = true;
+let showTransfers = false;
 let showLabels = true;
 let showWeatherFx = true;
+let immersiveMode = false;
 let activePreset = 'overview';
+let simClockSec = 0;
+let fidsCache: { key: string; rows: FidsFlightRow[] } | null = null;
 let selectedEntityId: string | null = null;
 let selectedType: PickedEntity['kind'] | null = null;
 const discoveredEggs = new Set<string>();
@@ -42,8 +54,123 @@ let hsrScheduleMap = new Map<string, AohTrainLite>(
   transitSim.getHsrScheduleRecords().map((t) => [t.trainCode, t]),
 );
 
+function getSimNowDate(): Date {
+  if (isPaused) return new Date(pausedSimMs);
+  return isSimTimeCustom ? new Date(Date.now() + simClockOffsetMs) : new Date();
+}
+
+function parseClockHhmm(str: string | undefined): number | null {
+  if (!str || !/^\d{2}:\d{2}/.test(str)) return null;
+  const [h, m] = str.slice(0, 5).split(':').map(Number);
+  return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null;
+}
+
+function computeHubTelemetry(aircraft: AircraftState[]): HubTelemetrySnapshot {
+  const now = getSimNowDate();
+  const nowMin = getShanghaiMinutesOfDay(now);
+  const fids = flightSim.getFidsRows(now);
+  let hourlyFlights = 0;
+  for (const r of fids) {
+    const m = parseClockHhmm(r.estTimeStr || r.schedTimeStr);
+    if (m === null) continue;
+    let diff = Math.abs(m - nowMin);
+    if (diff > 720) diff = 1440 - diff;
+    if (diff <= 30) hourlyFlights++;
+  }
+  if (hourlyFlights === 0) {
+    hourlyFlights = aircraft.length;
+  }
+
+  let taxiQueueCount = 0;
+  const occupiedGateIds = new Set<string>();
+  for (const ac of aircraft) {
+    if (ac.phase === 'TAXI_OUT' || ac.phase === 'TAXI_IN' || ac.phase === 'HOLD_SHORT' || ac.phase === 'PUSHBACK') {
+      taxiQueueCount++;
+    }
+    if (ac.phase === 'PARKED') {
+      occupiedGateIds.add(ac.gateId);
+    }
+  }
+
+  let t2Total = 0;
+  let t2Occupied = 0;
+  let t1Total = 0;
+  let t1Occupied = 0;
+  let remoteTotal = 0;
+  let remoteOccupied = 0;
+  for (const g of GATES) {
+    const occ = occupiedGateIds.has(g.id);
+    if (g.isRemote || g.terminal === 'FBO') {
+      remoteTotal++;
+      if (occ) remoteOccupied++;
+    } else if (g.terminal === 'T2') {
+      t2Total++;
+      if (occ) t2Occupied++;
+    } else {
+      t1Total++;
+      if (occ) t1Occupied++;
+    }
+  }
+
+  let hsrNextHourCount = 0;
+  for (const rec of transitSim.getHsrScheduleRecords()) {
+    const m = rec.aohDepartMin ?? rec.aohArriveMin;
+    if (m === null) continue;
+    let diff = m - nowMin;
+    if (diff < -180) diff += 1440;
+    if (diff >= -5 && diff <= 55) hsrNextHourCount++;
+  }
+
+  const trackStates: HubTelemetrySnapshot['trackStates'] = Array.from({ length: 16 }, () => 'IDLE');
+  const trackTrainNos: string[] = Array.from({ length: 16 }, () => '');
+  for (const tr of transitSim.hsrTrains) {
+    if (tr.trackIndex >= 0 && tr.trackIndex < 16) {
+      if (tr.status === 'BOARDING' || trackStates[tr.trackIndex] === 'IDLE') {
+        trackStates[tr.trackIndex] = tr.status;
+        trackTrainNos[tr.trackIndex] = tr.trainNo;
+      }
+    }
+  }
+
+  return {
+    hourlyFlights,
+    taxiQueueCount,
+    hsrNextHourCount,
+    activeTransitCount: transitSim.metroTrains.length + transitSim.hubBuses.length,
+    t2Occupied,
+    t2Total,
+    t1Occupied,
+    t1Total,
+    remoteOccupied,
+    remoteTotal,
+    runwayFlow: flightSim.getRunwayFlow(),
+    trackStates,
+    trackTrainNos,
+  };
+}
+
+function setSimClockMinutes(targetMin: number | null): void {
+  if (targetMin === null) {
+    isSimTimeCustom = false;
+    simClockOffsetMs = 0;
+    isPaused = false;
+  } else {
+    const now = new Date();
+    const curMin = getShanghaiMinutesOfDay(now);
+    const diffMin = targetMin - curMin;
+    simClockOffsetMs = diffMin * 60_000;
+    isSimTimeCustom = true;
+    pausedSimMs = now.getTime() + simClockOffsetMs;
+  }
+  const effective = getSimNowDate();
+  flightSim.reseedForTime(isSimTimeCustom || isPaused ? effective : null);
+  transitSim.syncToSimTime(isSimTimeCustom || isPaused ? effective : null, true);
+  fidsCache = null;
+}
+
 void fetchAohTimetable().then((snap) => {
-  transitSim.applyHsrTimetable(snap.trains);
+  const effective = isSimTimeCustom || isPaused ? getSimNowDate() : undefined;
+  transitSim.applyHsrTimetable(snap.trains, effective);
   hsrSnapshotDate = snap.date;
   hsrTotalCount = snap.totalCount;
   hsrScheduleMap = new Map(snap.trains.map((t) => [t.trainCode, t]));
@@ -60,7 +187,7 @@ function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): nu
 }
 
 const liveSources = new LiveSourceManager(loadDataSourceConfig(), (records, cached, date, isSample) => {
-  flightSim.applyVariFlightFlights(records);
+  flightSim.applyVariFlightFlights(records, getSimNowDate());
   selectedEntityId = null;
   selectedType = null;
   renderer.camera.followEntityId = null;
@@ -133,9 +260,37 @@ const hud = new TinyShaHud(
     },
     onSpeed: (spd) => {
       simSpeed = spd;
+      if (isPaused) isPaused = false;
+    },
+    onSetSimMinutes: (minutes) => {
+      setSimClockMinutes(minutes);
+      if (minutes === null) {
+        hud.showToast('⏱ 已同步上海实时北京时间');
+      } else {
+        const hh = String(Math.floor(minutes / 60)).padStart(2, '0');
+        const mm = String(minutes % 60).padStart(2, '0');
+        hud.showToast(`⏱ 仿真时钟切换至 ${hh}:${mm} CST`);
+      }
+    },
+    onTogglePause: () => {
+      if (!isPaused) {
+        pausedSimMs = getSimNowDate().getTime();
+        isPaused = true;
+        hud.showToast('⏸ 仿真已暂停（按 Space 继续）');
+      } else {
+        if (isSimTimeCustom) {
+          simClockOffsetMs = pausedSimMs - Date.now();
+        }
+        isPaused = false;
+        hud.showToast('▶ 仿真已恢复运行');
+      }
     },
     onToggleMetro: () => {
       showMetro = !showMetro;
+    },
+    onToggleTransfers: () => {
+      showTransfers = !showTransfers;
+      hud.showToast(showTransfers ? '🚶 已开启空铁轨换乘通廊指示' : '已隐藏换乘通廊');
     },
     onToggleLabels: () => {
       showLabels = !showLabels;
@@ -146,6 +301,14 @@ const hud = new TinyShaHud(
     onToggleSound: () => {
       const on = soundscape.toggle();
       if (on) soundscape.playChime();
+    },
+    onToggleImmersive: () => {
+      immersiveMode = !immersiveMode;
+    },
+    onMinimapJump: (wx, wy) => {
+      activePreset = '';
+      renderer.camera.followEntityId = null;
+      renderer.setCameraTarget(wx, wy, Math.max(renderer.camera.zoom, 0.42), null);
     },
     onToggleFlow: () => {
       const next: RunwayFlow = flightSim.getRunwayFlow() === 'NORTH_36' ? 'SOUTH_18' : 'NORTH_36';
@@ -232,10 +395,24 @@ const hud = new TinyShaHud(
         hud.showToast(`当前时段该线路暂无在线班车`);
       }
     },
-    onGetHsrRows: () => getHsrBoardRows(transitSim.getHsrScheduleRecords()),
+    onGetHsrRows: () => getHsrBoardRows(transitSim.getHsrScheduleRecords(), getSimNowDate()),
     onGetHsrScheduleMap: () => hsrScheduleMap,
-    onGetMetroRows: () => getMetroStationBoard(),
-    onGetBusRows: () => getBusBoardRows(),
+    onGetMetroRows: () => getMetroStationBoard(getSimNowDate()),
+    onGetBusRows: () => getBusBoardRows(getSimNowDate()),
+    onGetTransfersForHsr: (train) =>
+      findTransfersForHsr(
+        train,
+        visibleFidsRows(false, true),
+        getMetroStationBoard(getSimNowDate()),
+        getSimNowDate(),
+      ),
+    onGetTransfersForAircraft: (ac) =>
+      findTransfersForAircraft(
+        ac,
+        transitSim.getHsrScheduleRecords(),
+        getMetroStationBoard(getSimNowDate()),
+        getSimNowDate(),
+      ),
     onToggleFollow: (entityId) => {
       if (renderer.camera.followEntityId === entityId) {
         renderer.camera.followEntityId = null;
@@ -319,10 +496,15 @@ const hud = new TinyShaHud(
     runwayFlow: flightSim.getRunwayFlow(),
     timeMode,
     simSpeed,
+    simNowDate: new Date(),
+    isSimTimeCustom: false,
+    isPaused: false,
     showMetro,
+    showTransfers,
     showLabels,
     showWeatherFx,
     soundEnabled: false,
+    immersiveMode,
     activePreset,
     discoveredEggs,
     selected: null,
@@ -340,6 +522,7 @@ const hud = new TinyShaHud(
     gpsLoadingId,
     dataSourceConfig: liveSources.getConfig(),
     dataSourceStatus: liveSources.getStatus(),
+    telemetry: computeHubTelemetry(activeAircraftList()),
   },
 );
 
@@ -433,22 +616,47 @@ canvas.addEventListener(
   { passive: false },
 );
 
-let simClockSec = 0;
-let fidsCache: { key: string; rows: FidsFlightRow[] } | null = null;
-
-/**
- * FIDS rows are expensive with a full 777-flight snapshot (~60ms), so only
- * compute them while the board is visible and memoise per simulated second +
- * source-data version.
- */
-function visibleFidsRows(force = false): FidsFlightRow[] {
-  if (!force && !hud.isFidsOpen()) return fidsCache?.rows ?? [];
-  const key = `${Math.floor(simClockSec)}:${flightSim.getFidsDataVersion()}`;
+function visibleFidsRows(force = false, allowBackground = false): FidsFlightRow[] {
+  if (!force && !allowBackground && !hud.isFidsOpen()) return fidsCache?.rows ?? [];
+  const key = `${Math.floor(simClockSec)}:${flightSim.getFidsDataVersion()}:${isSimTimeCustom ? Math.round(simClockOffsetMs / 60000) : 'live'}`;
   if (!force && fidsCache && fidsCache.key === key) return fidsCache.rows;
-  const rows = flightSim.getFidsRows();
+  const rows = flightSim.getFidsRows(getSimNowDate());
   fidsCache = { key, rows };
   return rows;
 }
+
+window.addEventListener('keydown', (e) => {
+  const tag = (e.target as HTMLElement | null)?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+  if (e.code === 'KeyH') {
+    immersiveMode = !immersiveMode;
+  } else if (e.code === 'Space') {
+    e.preventDefault();
+    if (!isPaused) {
+      pausedSimMs = getSimNowDate().getTime();
+      isPaused = true;
+      hud.showToast('⏸ 仿真已暂停（按 Space 继续）');
+    } else {
+      if (isSimTimeCustom) simClockOffsetMs = pausedSimMs - Date.now();
+      isPaused = false;
+      hud.showToast('▶ 仿真已恢复运行');
+    }
+  } else if (e.code === 'KeyM') {
+    showMetro = !showMetro;
+  } else if (e.code === 'KeyT') {
+    showTransfers = !showTransfers;
+  } else if (e.code === 'KeyL') {
+    showLabels = !showLabels;
+  } else if (e.code.startsWith('Digit')) {
+    const idx = Number(e.code.slice(5)) - 1;
+    const preset = CAMERA_PRESETS[idx];
+    if (preset) {
+      activePreset = preset.id;
+      renderer.setCameraTarget(preset.x, preset.y, preset.zoom, null);
+    }
+  }
+});
 
 async function refreshMetar(): Promise<void> {
   metar = await fetchZsssMetar();
@@ -465,17 +673,20 @@ let hudAccum = 0;
 function tick(now: number): void {
   const realDt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
-  const simDt = realDt * simSpeed;
+  const simDt = isPaused ? 0 : realDt * simSpeed;
   simClockSec += simDt;
+  const simNowDate = getSimNowDate();
 
-  if (liveSources.isSimDriven()) {
-    flightSim.update(simDt);
-  } else {
-    liveSources.interpolate(realDt);
+  if (!isPaused) {
+    if (liveSources.isSimDriven()) {
+      flightSim.update(simDt);
+    } else {
+      liveSources.interpolate(realDt);
+    }
   }
 
   const aircraft = activeAircraftList();
-  const transitRes = transitSim.update(simDt, aircraft);
+  const transitRes = isPaused ? {} : transitSim.update(simDt, aircraft, simNowDate);
   if (transitRes.syncShot) {
     const { train, plane } = transitRes.syncShot;
     hud.showToast(`🚄✈️ 空铁同框！${plane.flightNumber} 与 ${train.trainNo} 同屏交汇`);
@@ -489,7 +700,9 @@ function tick(now: number): void {
     transitSim,
     {
       timeMode,
+      simNowDate,
       showMetro,
+      showTransfers,
       showLabels,
       showWeatherFx,
       selectedEntityId,
@@ -502,15 +715,31 @@ function tick(now: number): void {
   hudAccum += realDt;
   if (hudAccum >= 0.25) {
     hudAccum = 0;
+    const minimapCanvas = hud.getMinimapCanvas();
+    if (!immersiveMode && minimapCanvas) {
+      minimapRenderer.render(
+        minimapCanvas,
+        aircraft,
+        transitSim,
+        renderer.getWorldViewportBounds(),
+        { showMetro, showTransfers, selectedEntityId },
+      );
+    }
+
     hud.update({
       metar,
       runwayFlow: flightSim.getRunwayFlow(),
       timeMode,
       simSpeed,
+      simNowDate,
+      isSimTimeCustom,
+      isPaused,
       showMetro,
+      showTransfers,
       showLabels,
       showWeatherFx,
       soundEnabled: soundscape.isEnabled(),
+      immersiveMode,
       activePreset,
       discoveredEggs,
       selected: resolveSelectedEntity(),
@@ -528,6 +757,7 @@ function tick(now: number): void {
       gpsLoadingId,
       dataSourceConfig: liveSources.getConfig(),
       dataSourceStatus: liveSources.getStatus(),
+      telemetry: computeHubTelemetry(aircraft),
     });
   }
 

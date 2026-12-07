@@ -127,8 +127,8 @@ function findAirlineByIata(iata: string, fallbackName?: string): AirlineDef {
   };
 }
 
-function shanghaiTimeStr(): string {
-  return new Date().toLocaleTimeString('zh-CN', {
+function shanghaiTimeStr(date: Date = new Date()): string {
+  return date.toLocaleTimeString('zh-CN', {
     timeZone: 'Asia/Shanghai',
     hour12: false,
     hour: '2-digit',
@@ -137,25 +137,25 @@ function shanghaiTimeStr(): string {
   });
 }
 
-function shanghaiTodayYmd(): string {
+function shanghaiTodayYmd(date: Date = new Date()): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Shanghai',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).formatToParts(new Date());
+  }).formatToParts(date);
   const y = parts.find((p) => p.type === 'year')?.value ?? '2026';
   const m = parts.find((p) => p.type === 'month')?.value ?? '12';
   const d = parts.find((p) => p.type === 'day')?.value ?? '06';
   return `${y}-${m}-${d}`;
 }
 
-function parseShanghaiDateMs(dtStr: string): number | null {
+function parseShanghaiDateMs(dtStr: string, refDate: Date = new Date()): number | null {
   if (!dtStr || dtStr.length < 16) return null;
   const timeMatch = /\b(\d{2}:\d{2}(?::\d{2})?)/.exec(dtStr);
   if (!timeMatch) return null;
   const timePart = timeMatch[1].length === 5 ? `${timeMatch[1]}:00` : timeMatch[1];
-  const iso = `${shanghaiTodayYmd()}T${timePart}+08:00`;
+  const iso = `${shanghaiTodayYmd(refDate)}T${timePart}+08:00`;
   const ms = Date.parse(iso);
   return Number.isFinite(ms) ? ms : null;
 }
@@ -225,7 +225,26 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
   private holdSeq = 0;
   private spawnCooldown = 0;
   private scheduleCursor = 0;
-  private readonly sessionStartMs = Date.now();
+  private sessionStartMs = Date.now();
+  private simNowDate: Date | null = null;
+
+  private currentNowDate(): Date {
+    return this.simNowDate ?? new Date();
+  }
+
+  public setSimNow(nowDate: Date | null): void {
+    this.simNowDate = nowDate;
+  }
+
+  public reseedForTime(nowDate: Date | null): void {
+    this.simNowDate = nowDate;
+    this.sessionStartMs = (nowDate ?? new Date()).getTime();
+    if (this.liveVariFlightRecords.length > 0) {
+      this.applyVariFlightFlights(this.liveVariFlightRecords, this.currentNowDate());
+    } else {
+      this.bumpFidsDataVersion();
+    }
+  }
 
   private liveVariFlightRecords: VariFlightRecord[] = [];
   private liveRecordById = new Map<string, VariFlightRecord>();
@@ -301,7 +320,10 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     this.seedInitialState();
   }
 
-  public applyVariFlightFlights(records: VariFlightRecord[]): void {
+  public applyVariFlightFlights(
+    records: VariFlightRecord[],
+    nowDate: Date = this.currentNowDate(),
+  ): void {
     this.liveVariFlightRecords = records;
     this.liveRecordById.clear();
     this.aircraft = [];
@@ -309,19 +331,19 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     this.dispatchLogs = [];
     this.bumpFidsDataVersion();
 
-    const nowMs = Date.now();
+    const nowMs = nowDate.getTime();
     const withTime = records.map((rec, idx) => {
       const sid = `vf-${rec.direction}-${rec.flightNumber}-${idx}`;
       this.liveRecordById.set(sid, rec);
       const tMs =
-        parseShanghaiDateMs(rec.estTime) ??
-        parseShanghaiDateMs(rec.planTime) ??
+        parseShanghaiDateMs(rec.estTime, nowDate) ??
+        parseShanghaiDateMs(rec.planTime, nowDate) ??
         nowMs;
       const diffMin = (tMs - nowMs) / 60_000;
       return { sid, rec, diffMin };
     });
 
-    // Prioritize flights happening right around current Shanghai time
+    // Prioritize flights happening right around target Shanghai time
     const activeCandidates = [...withTime]
       .filter((x) => {
         if (x.rec.flightState.includes('取消')) return false;
@@ -331,6 +353,17 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
         return x.diffMin >= -28 && x.diffMin <= 15;
       })
       .sort((a, b) => Math.abs(a.diffMin) - Math.abs(b.diffMin));
+
+    if (activeCandidates.length < 8) {
+      const seen = new Set(activeCandidates.map((x) => x.sid));
+      const nearestFallback = [...withTime]
+        .filter((x) => !x.rec.flightState.includes('取消') && !seen.has(x.sid))
+        .sort((a, b) => Math.abs(a.diffMin) - Math.abs(b.diffMin));
+      for (const item of nearestFallback) {
+        if (activeCandidates.length >= 10) break;
+        activeCandidates.push(item);
+      }
+    }
 
     // Also keep at least 1 C919 from today's list if any is within ±180 min
     const c919Near = withTime.find(
@@ -462,7 +495,7 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
   ): void {
     const entry: DispatchLogEntry = {
       id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      timeStr: shanghaiTimeStr(),
+      timeStr: shanghaiTimeStr(this.currentNowDate()),
       category,
       targetId,
       title,
@@ -544,7 +577,8 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     const tail = ac.registration.trim().toUpperCase();
     if (!tail) return null;
     const arrRec = ac.scheduleId ? this.liveRecordById.get(ac.scheduleId) : undefined;
-    const arrMs = arrRec ? parseShanghaiDateMs(arrRec.planTime) : null;
+    const nowRef = this.currentNowDate();
+    const arrMs = arrRec ? parseShanghaiDateMs(arrRec.planTime, nowRef) : null;
     // Without a usable arrival timestamp, any DEP would be a guess: stay on TBA.
     if (arrMs === null) return null;
     const activeIds = new Set(
@@ -557,7 +591,7 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
       // Already airborne/arrived, or already spawned as its own aircraft: not a turnaround leg
       if (activeIds.has(sid)) continue;
       if (/取消|起飞|已飞|到达|落地/.test(`${rec.flightState} ${rec.boardState}`)) continue;
-      const ms = parseShanghaiDateMs(rec.planTime);
+      const ms = parseShanghaiDateMs(rec.planTime, nowRef);
       if (ms === null || ms < arrMs) continue;
       if (!best || ms < best.ms) best = { rec, ms };
     }
@@ -977,14 +1011,14 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     return ac;
   }
 
-  public getFidsRows(): FidsFlightRow[] {
+  public getFidsRows(nowDate: Date = this.currentNowDate()): FidsFlightRow[] {
     const activeBySchedule = new Map<string, InternalAircraft>();
     for (const ac of this.aircraft) {
       if (ac.scheduleId) activeBySchedule.set(ac.scheduleId, ac);
     }
 
     if (this.liveVariFlightRecords.length > 0) {
-      const nowMs = Date.now();
+      const nowMs = nowDate.getTime();
       const rows: { row: FidsFlightRow; sortScore: number }[] = [];
 
       for (const [sid, rec] of this.liveRecordById.entries()) {
@@ -993,7 +1027,7 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
         const live = activeBySchedule.get(sid);
         const st = variFlightStatusTone(rec.flightState, rec.boardState);
 
-        const planMs = parseShanghaiDateMs(rec.planTime) ?? nowMs;
+        const planMs = parseShanghaiDateMs(rec.planTime, nowDate) ?? nowMs;
         const diffMin = (planMs - nowMs) / 60_000;
         const sortScore = live ? -10_000 + Math.abs(diffMin) : Math.abs(diffMin);
 

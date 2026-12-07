@@ -553,6 +553,68 @@ export const METRO_LINES: MetroLineSpec[] = [
   },
 ];
 
+export interface TransferCorridorSpec {
+  id: string;
+  name: string;
+  walkLabel: string;
+  color: string;
+  points: Point2D[];
+  labelPos: Point2D;
+}
+
+export const TRANSFER_CORRIDORS: TransferCorridorSpec[] = [
+  {
+    id: 'hsr-t2-b1',
+    name: 'B1 空铁换乘通廊（虹桥站 ↔ T2）',
+    walkLabel: '步行 10–15 分 · 自动步道',
+    color: '#10B981',
+    points: [
+      POI_METRO_AOH,
+      { x: -1520, y: -225 },
+      { x: -1188, y: -223 },
+      { x: -995, y: -225 },
+    ],
+    labelPos: { x: -1355, y: -175 },
+  },
+  {
+    id: 'west-hub-hsr',
+    name: '西交通中心 ↔ 虹桥站',
+    walkLabel: '步行 4 分',
+    color: '#38BDF8',
+    points: [
+      { x: -1961, y: -227 },
+      POI_METRO_AOH,
+    ],
+    labelPos: { x: -1830, y: -185 },
+  },
+  {
+    id: 't2-t1-link',
+    name: 'T2 ↔ T1 免费摆渡 / 10号线',
+    walkLabel: '10号线 4分 / 摆渡 15分',
+    color: '#C084FC',
+    points: [
+      { x: -995, y: -225 },
+      { x: -580, y: -305 },
+      { x: -200, y: -360 },
+      { x: 420, y: -345 },
+      { x: 854, y: -241 },
+    ],
+    labelPos: { x: -80, y: -400 },
+  },
+  {
+    id: 'airport-link-pvg',
+    name: '市域机场线（虹桥 ↔ 浦东）',
+    walkLabel: '40 分钟直达浦东 T1/T2',
+    color: '#00A0E9',
+    points: [
+      { x: -1240, y: -277 },
+      { x: -1150, y: -820 },
+      { x: -840, y: -1520 },
+    ],
+    labelPos: { x: -1020, y: -960 },
+  },
+];
+
 export interface HighwaySpec {
   id: string;
   name: string;

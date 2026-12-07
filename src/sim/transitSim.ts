@@ -106,6 +106,8 @@ export interface QueueTaxi {
 export interface GroundServiceVehicle {
   id: string;
   kind: 'bus' | 'fuel' | 'baggage';
+  terminalZone: 'T2' | 'T1';
+  roadX: number;
   x: number;
   y: number;
   minY: number;
@@ -113,6 +115,11 @@ export interface GroundServiceVehicle {
   dir: 1 | -1;
   speedMs: number;
   heading: number;
+  serviceState: 'PATROL' | 'APPROACH' | 'SERVICING' | 'RETURN';
+  serviceTimerSec: number;
+  assignedAircraftId?: string;
+  targetX?: number;
+  targetY?: number;
 }
 
 export type TrafficLightPhase = 'NS_GREEN' | 'YELLOW' | 'EW_GREEN';
@@ -259,6 +266,21 @@ export class HongqiaoTransitSimulator {
   private hsrCatalog: AohTrainLite[] = [...FALLBACK_AOH_TRAINS];
   private hsrCatalogCursor = 0;
   private boardSyncAccumSec = 0;
+  private simNowDate: Date | null = null;
+
+  private currentNowDate(): Date {
+    return this.simNowDate ?? new Date();
+  }
+
+  public syncToSimTime(nowDate: Date | null, reseedHsr = false): void {
+    this.simNowDate = nowDate;
+    const effective = this.currentNowDate();
+    this.syncMetroBoard(effective);
+    this.syncBusBoard(effective);
+    if (reseedHsr && this.hsrCatalog.length > 0) {
+      this.applyHsrTimetable(this.hsrCatalog, effective);
+    }
+  }
 
   constructor() {
     this.applyHsrTimetable(FALLBACK_AOH_TRAINS);
@@ -273,12 +295,12 @@ export class HongqiaoTransitSimulator {
     return this.hsrCatalog;
   }
 
-  public applyHsrTimetable(trains: AohTrainLite[]): void {
+  public applyHsrTimetable(trains: AohTrainLite[], nowDate: Date = this.currentNowDate()): void {
     const catalog = trains.length > 0 ? trains : FALLBACK_AOH_TRAINS;
     this.hsrCatalog = catalog;
     this.hsrTrains = [];
 
-    const nowMin = getShanghaiMinutesOfDay(new Date());
+    const nowMin = getShanghaiMinutesOfDay(nowDate);
     const ranked = catalog
       .map((rec, idx) => {
         const refMin = rec.aohDepartMin ?? rec.aohArriveMin ?? 720;
@@ -396,7 +418,7 @@ export class HongqiaoTransitSimulator {
   }
 
   private nextCatalogTrainForRespawn(): { rec: AohTrainLite; idx: number } {
-    const nowMin = getShanghaiMinutesOfDay(new Date());
+    const nowMin = getShanghaiMinutesOfDay(this.currentNowDate());
     const activeTokens = new Set<string>();
     for (const t of this.hsrTrains) {
       for (const token of splitTrainCodes(t.trainNo)) {
@@ -482,20 +504,22 @@ export class HongqiaoTransitSimulator {
     }
   }
 
-  private syncMetroBoard(): void {
-    const board = getMetroStationBoard(new Date());
+  private syncMetroBoard(nowDate: Date = this.currentNowDate()): void {
+    const board = getMetroStationBoard(nowDate);
     for (const m of this.metroTrains) {
+      const baseSpeed = m.isSuburbanEmu ? 0.042 : 0.028;
       const info = this.resolveMetroBoardMatch(board, m.lineId, m.direction);
       if (info) {
         m.terminus = info.terminus;
         m.nextMin = info.nextMin;
         m.statusZh = info.statusZh;
+        m.speed = info.operating ? baseSpeed * (info.headwayMin <= 5 ? 1.18 : 1.0) : 0.008;
       }
     }
   }
 
   private seedHubBuses(): void {
-    const rows = getBusBoardRows(new Date());
+    const rows = getBusBoardRows(this.currentNowDate());
     this.hubBuses = rows.map((row, idx) => {
       const roadIdx = pickRoadIdxForHub(row.hubId, idx);
       const corridor = BUS_CORRIDORS[roadIdx];
@@ -526,8 +550,8 @@ export class HongqiaoTransitSimulator {
     });
   }
 
-  private syncBusBoard(): void {
-    const rows = getBusBoardRows(new Date());
+  private syncBusBoard(nowDate: Date = this.currentNowDate()): void {
+    const rows = getBusBoardRows(nowDate);
     const byId = new Map(rows.map((r) => [r.id, r]));
     for (const bus of this.hubBuses) {
       const row = byId.get(bus.id);
@@ -588,33 +612,41 @@ export class HongqiaoTransitSimulator {
   }
 
   private seedGroundService(): void {
-    // T2 apron service corridor (x = -555) serving remote stands, T2 bays & FBO
+    // T2 apron service corridor (x = -560/-550) serving remote stands, T2 bays & FBO
     const t2Services: { kind: GroundServiceVehicle['kind']; y: number; minY: number; maxY: number; dir: 1 | -1; spd: number }[] = [
       { kind: 'bus', y: 900, minY: 180, maxY: 1050, dir: -1, spd: 8.5 },
       { kind: 'bus', y: -420, minY: -1380, maxY: 220, dir: 1, spd: 8.0 },
       { kind: 'fuel', y: 310, minY: -980, maxY: 1020, dir: 1, spd: 6.8 },
+      { kind: 'fuel', y: -680, minY: -1350, maxY: 320, dir: -1, spd: 6.8 },
       { kind: 'baggage', y: -150, minY: -1020, maxY: 680, dir: -1, spd: 6.2 },
       { kind: 'baggage', y: 510, minY: -350, maxY: 1000, dir: 1, spd: 6.4 },
     ];
     t2Services.forEach((s, idx) => {
+      const roadX = -560 + (idx % 2) * 10;
       this.groundVehicles.push({
         id: `gs-t2-${idx}`,
         kind: s.kind,
-        x: -560 + (idx % 2) * 10,
+        terminalZone: 'T2',
+        roadX,
+        x: roadX,
         y: s.y,
         minY: s.minY,
         maxY: s.maxY,
         dir: s.dir,
         speedMs: s.spd,
         heading: s.dir === 1 ? 0 : 180,
+        serviceState: 'PATROL',
+        serviceTimerSec: 0,
       });
     });
 
-    // T1 apron service corridor (x = +650, west of OSM 1号航站楼 minX = 673.5)
+    // T1 apron service corridor (x = +650/+658, west of OSM 1号航站楼 minX = 673.5)
     this.groundVehicles.push(
       {
         id: 'gs-t1-0',
         kind: 'bus',
+        terminalZone: 'T1',
+        roadX: 650,
         x: 650,
         y: 120,
         minY: -590,
@@ -622,10 +654,14 @@ export class HongqiaoTransitSimulator {
         dir: -1,
         speedMs: 7.5,
         heading: 180,
+        serviceState: 'PATROL',
+        serviceTimerSec: 0,
       },
       {
         id: 'gs-t1-1',
         kind: 'fuel',
+        terminalZone: 'T1',
+        roadX: 658,
         x: 658,
         y: -380,
         minY: -590,
@@ -633,19 +669,40 @@ export class HongqiaoTransitSimulator {
         dir: 1,
         speedMs: 6.4,
         heading: 0,
+        serviceState: 'PATROL',
+        serviceTimerSec: 0,
+      },
+      {
+        id: 'gs-t1-2',
+        kind: 'baggage',
+        terminalZone: 'T1',
+        roadX: 652,
+        x: 652,
+        y: -120,
+        minY: -590,
+        maxY: 270,
+        dir: -1,
+        speedMs: 6.2,
+        heading: 180,
+        serviceState: 'PATROL',
+        serviceTimerSec: 0,
       },
     );
   }
 
-  public update(dtSec: number, aircraft: AircraftState[]): { syncShot?: { train: HsrTrain; plane: AircraftState } } {
+  public update(dtSec: number, aircraft: AircraftState[], nowDate?: Date): { syncShot?: { train: HsrTrain; plane: AircraftState } } {
+    if (nowDate !== undefined) {
+      this.simNowDate = nowDate;
+    }
     const dt = Math.min(dtSec, 0.1);
     if (this.syncCooldownSec > 0) this.syncCooldownSec -= dt;
 
     this.boardSyncAccumSec += dt;
     if (this.boardSyncAccumSec >= 5) {
       this.boardSyncAccumSec = 0;
-      this.syncMetroBoard();
-      this.syncBusBoard();
+      const effective = this.currentNowDate();
+      this.syncMetroBoard(effective);
+      this.syncBusBoard(effective);
     }
 
     // 1. Update HSR trains (station platform canopy center lies around progress 0.54)
@@ -782,8 +839,71 @@ export class HongqiaoTransitSimulator {
       bus.heading = bus.dir === 1 ? s.heading : (s.heading + 180) % 360;
     }
 
-    // 3b. Ground service vehicles (shuttle buses, fuel trucks, baggage carts)
+    // 3b. Ground service vehicles linked to real PARKED aircraft (shuttle buses, fuel trucks, baggage carts)
+    const acById = new Map(aircraft.map((a) => [a.id, a]));
+    const claimedKeys = new Set<string>();
     for (const gv of this.groundVehicles) {
+      if (gv.assignedAircraftId && gv.serviceState !== 'RETURN') {
+        claimedKeys.add(`${gv.kind}:${gv.assignedAircraftId}`);
+      }
+    }
+
+    for (const gv of this.groundVehicles) {
+      if (gv.serviceState === 'SERVICING') {
+        const ac = gv.assignedAircraftId ? acById.get(gv.assignedAircraftId) : undefined;
+        gv.serviceTimerSec -= dt;
+        if (!ac || ac.phase !== 'PARKED' || gv.serviceTimerSec <= 0) {
+          gv.serviceState = 'RETURN';
+          gv.assignedAircraftId = undefined;
+        }
+        continue;
+      }
+
+      if (gv.serviceState === 'RETURN') {
+        const dx = gv.roadX - gv.x;
+        if (Math.abs(dx) <= 2.5) {
+          gv.x = gv.roadX;
+          gv.serviceState = 'PATROL';
+          gv.heading = gv.dir === 1 ? 0 : 180;
+        } else {
+          const step = Math.min(Math.abs(dx), gv.speedMs * 1.15 * dt);
+          gv.x += Math.sign(dx) * step;
+          gv.heading = dx >= 0 ? 90 : 270;
+        }
+        continue;
+      }
+
+      if (gv.serviceState === 'APPROACH') {
+        const ac = gv.assignedAircraftId ? acById.get(gv.assignedAircraftId) : undefined;
+        if (!ac || ac.phase !== 'PARKED' || gv.targetX === undefined || gv.targetY === undefined) {
+          gv.serviceState = 'RETURN';
+          gv.assignedAircraftId = undefined;
+          continue;
+        }
+        const dy = gv.targetY - gv.y;
+        const dx = gv.targetX - gv.x;
+        // Move along apron service road until aligned in Y, then pull straight onto stand
+        if (Math.abs(dy) > 4 && Math.abs(gv.x - gv.roadX) < 4) {
+          const step = Math.min(Math.abs(dy), gv.speedMs * 1.2 * dt);
+          gv.y += Math.sign(dy) * step;
+          gv.heading = dy >= 0 ? 0 : 180;
+        } else if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+          const dist = Math.hypot(dx, dy);
+          const step = Math.min(dist, gv.speedMs * 1.1 * dt);
+          gv.x += (dx / dist) * step;
+          gv.y += (dy / dist) * step;
+          gv.heading = ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360;
+        } else {
+          gv.x = gv.targetX;
+          gv.y = gv.targetY;
+          gv.serviceState = 'SERVICING';
+          gv.serviceTimerSec = 14 + Math.random() * 10;
+          gv.heading = ac.heading;
+        }
+        continue;
+      }
+
+      // PATROL along apron service corridor & pick up a nearby PARKED stand
       gv.y += gv.dir * gv.speedMs * dt;
       if (gv.y >= gv.maxY) {
         gv.y = gv.maxY;
@@ -793,6 +913,33 @@ export class HongqiaoTransitSimulator {
         gv.dir = 1;
       }
       gv.heading = gv.dir === 1 ? 0 : 180;
+
+      const candidate = aircraft.find((ac) => {
+        if (ac.phase !== 'PARKED') return false;
+        const acZone = ac.x < 0 ? 'T2' : 'T1';
+        if (acZone !== gv.terminalZone) return false;
+        if (claimedKeys.has(`${gv.kind}:${ac.id}`)) return false;
+        if (gv.kind === 'bus' && ac.hasJetbridge) return false;
+        return Math.abs(ac.y - gv.y) < 320 && Math.abs(ac.x - gv.roadX) < 380;
+      });
+      if (candidate) {
+        const rad = (candidate.heading * Math.PI) / 180;
+        const fwdX = Math.sin(rad);
+        const fwdY = Math.cos(rad);
+        const rightX = Math.cos(rad);
+        const rightY = -Math.sin(rad);
+        const off =
+          gv.kind === 'fuel'
+            ? { f: -2, r: 12 }
+            : gv.kind === 'baggage'
+              ? { f: -11, r: -11 }
+              : { f: 11, r: -12 };
+        gv.assignedAircraftId = candidate.id;
+        gv.targetX = candidate.x + fwdX * off.f + rightX * off.r;
+        gv.targetY = Math.max(gv.minY, Math.min(gv.maxY, candidate.y + fwdY * off.f + rightY * off.r));
+        gv.serviceState = 'APPROACH';
+        claimedKeys.add(`${gv.kind}:${candidate.id}`);
+      }
     }
 
     // 4. Sync Detector (空铁同框): aircraft taking off / landing crossing main hub latitude while HSR moves fast

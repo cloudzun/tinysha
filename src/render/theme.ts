@@ -134,8 +134,8 @@ const PALETTES: Record<'day' | 'dawn' | 'sunset' | 'night', WorldPalette> = {
   },
 };
 
-export function getShanghaiHour(): number {
-  const str = new Date().toLocaleTimeString('en-GB', {
+export function getShanghaiHour(nowDate: Date = new Date()): number {
+  const str = nowDate.toLocaleTimeString('en-GB', {
     timeZone: 'Asia/Shanghai',
     hour12: false,
     hour: '2-digit',
@@ -145,12 +145,12 @@ export function getShanghaiHour(): number {
   return (h || 0) + (m || 0) / 60;
 }
 
-export function resolvePalette(mode: TimeOfDayMode): WorldPalette {
+export function resolvePalette(mode: TimeOfDayMode, nowDate: Date = new Date()): WorldPalette {
   if (mode === 'day') return PALETTES.day;
   if (mode === 'sunset') return PALETTES.sunset;
   if (mode === 'night') return PALETTES.night;
 
-  const h = getShanghaiHour();
+  const h = getShanghaiHour(nowDate);
   if (h >= 5.5 && h < 7.5) return PALETTES.dawn;
   if (h >= 7.5 && h < 17.0) return PALETTES.day;
   if (h >= 17.0 && h < 19.0) return PALETTES.sunset;

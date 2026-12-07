@@ -1,26 +1,49 @@
 import type { BusBoardRow, BusHubId } from '../data/busSchedule';
-import { resolveHsrLivery, type AohTrainLite, type HsrBoardRow } from '../data/hsrTrains';
+import { getShanghaiMinutesOfDay, resolveHsrLivery, type AohTrainLite, type HsrBoardRow } from '../data/hsrTrains';
 import type { ConnectionStatus, DataSourceConfig, DataSourceMode } from '../data/liveSources';
 import { weatherLabelZh, type MetarData, type RunwayFlow } from '../data/metar';
 import type { MetroDirectionDeparture, MetroStationKey } from '../data/metroSchedule';
 import type { AircraftState } from '../data/provider';
 import type { FidsFlightRow } from '../data/schedule';
+import type { TransferSuggestion } from '../data/transferHelper';
 import type { VariFlightLocation } from '../data/variflight';
 import type { PickedEntity } from '../render/renderer';
 import type { TimeOfDayMode } from '../render/theme';
 import type { DispatchLogEntry } from '../sim/flightSim';
+import type { HsrTrain } from '../sim/transitSim';
 import { CAMERA_PRESETS, EASTER_EGGS } from '../world/hongqiaoMap';
 
 export type HubBoardTab = 'flight' | 'hsr' | 'metro' | 'bus';
+
+export interface HubTelemetrySnapshot {
+  hourlyFlights: number;
+  taxiQueueCount: number;
+  hsrNextHourCount: number;
+  activeTransitCount: number;
+  t2Occupied: number;
+  t2Total: number;
+  t1Occupied: number;
+  t1Total: number;
+  remoteOccupied: number;
+  remoteTotal: number;
+  runwayFlow: RunwayFlow;
+  trackStates: ('IDLE' | 'ARRIVING' | 'BOARDING' | 'DEPARTING')[];
+  trackTrainNos: string[];
+}
 
 export interface HudActions {
   onPreset: (presetId: string) => void;
   onTimeMode: (mode: TimeOfDayMode) => void;
   onSpeed: (speed: number) => void;
+  onSetSimMinutes: (minutes: number | null) => void;
+  onTogglePause: () => void;
   onToggleMetro: () => void;
+  onToggleTransfers: () => void;
   onToggleLabels: () => void;
   onToggleWeather: () => void;
   onToggleSound: () => void;
+  onToggleImmersive: () => void;
+  onMinimapJump: (worldX: number, worldY: number) => void;
   onToggleFlow: () => void;
   onSelectTarget: (targetId: string) => void;
   onSelectFidsFlight: (row: FidsFlightRow) => void;
@@ -32,6 +55,8 @@ export interface HudActions {
   onGetHsrScheduleMap?: () => Map<string, AohTrainLite>;
   onGetMetroRows: () => MetroDirectionDeparture[];
   onGetBusRows: () => BusBoardRow[];
+  onGetTransfersForHsr: (train: HsrTrain) => TransferSuggestion[];
+  onGetTransfersForAircraft: (ac: AircraftState) => TransferSuggestion[];
   onToggleFollow: (entityId: string) => void;
   onCloseInspector: () => void;
   onFocusEgg: (eggId: string) => void;
@@ -45,10 +70,15 @@ export interface HudState {
   runwayFlow: RunwayFlow;
   timeMode: TimeOfDayMode;
   simSpeed: number;
+  simNowDate: Date;
+  isSimTimeCustom: boolean;
+  isPaused: boolean;
   showMetro: boolean;
+  showTransfers: boolean;
   showLabels: boolean;
   showWeatherFx: boolean;
   soundEnabled: boolean;
+  immersiveMode: boolean;
   activePreset: string;
   discoveredEggs: Set<string>;
   selected: PickedEntity | null;
@@ -76,6 +106,7 @@ export interface HudState {
     variFlightIsSample: boolean;
     variFlightIsStale: boolean;
   };
+  telemetry: HubTelemetrySnapshot;
 }
 
 function phaseLabelZh(ac: AircraftState): string {
@@ -103,8 +134,8 @@ function phaseLabelZh(ac: AircraftState): string {
   }
 }
 
-function getShanghaiHourInt(): number {
-  const hh = new Date().toLocaleTimeString('en-GB', {
+function getShanghaiHourInt(date: Date = new Date()): number {
+  const hh = date.toLocaleTimeString('en-GB', {
     timeZone: 'Asia/Shanghai',
     hour12: false,
     hour: '2-digit',
@@ -116,11 +147,13 @@ export class TinyShaHud {
   private root: HTMLElement;
   private actions: HudActions;
   private topBarEl!: HTMLElement;
-  private clockEl!: HTMLElement;
+  private clockBtnEl!: HTMLButtonElement;
   private statsEl!: HTMLElement;
   private sourceBadgeEl!: HTMLElement;
   private metarBtnEl!: HTMLButtonElement;
   private metarPopoverEl!: HTMLElement;
+  private clockPopoverEl!: HTMLElement;
+  private telemetryPopoverEl!: HTMLElement;
   private eggPopoverEl!: HTMLElement;
   private eggCountEl!: HTMLElement;
   private fidsPanelEl!: HTMLElement;
@@ -133,10 +166,17 @@ export class TinyShaHud {
   private dispatchListEl!: HTMLElement;
   private dispatchCardBodyEl!: HTMLElement;
   private inspectorContainerEl!: HTMLElement;
+  private minimapCardEl!: HTMLElement;
+  private minimapBodyEl!: HTMLElement;
+  private minimapCanvasEl!: HTMLCanvasElement;
+  private exitImmersiveBtnEl!: HTMLButtonElement;
   private toastEl!: HTMLElement;
 
   private dispatchCollapsed = false;
+  private minimapCollapsed = false;
   private metarPopoverOpen = false;
+  private clockPopoverOpen = false;
+  private telemetryPopoverOpen = false;
   private eggPopoverOpen = false;
   private fidsOpen = false;
   private dsOpen = false;
@@ -150,9 +190,18 @@ export class TinyShaHud {
   private busHubFilter: 'ALL' | BusHubId = 'ALL';
   private fidsSearchQuery = '';
 
+  public getMinimapCanvas(): HTMLCanvasElement | null {
+    return this.minimapCollapsed ? null : this.minimapCanvasEl;
+  }
+
+  public isMinimapCollapsed(): boolean {
+    return this.minimapCollapsed;
+  }
   private lastFidsRows: FidsFlightRow[] = [];
   private lastBoardRenderMs = 0;
   private lastInspectorSignature = '';
+  private lastClockSignature = '';
+  private lastTelemetrySignature = '';
   private lastStateMeta = {
     hasVariFlightSchedule: false,
     variFlightDate: '',
@@ -180,7 +229,7 @@ export class TinyShaHud {
             <span class="brand-dot"></span>
             <span class="brand-title">TINY SHA · 虹桥</span>
             <span class="source-badge" id="hud-source-badge">飞常准</span>
-            <span class="mono muted" id="hud-clock">--:--:--</span>
+            <button class="icon-btn mono clock-btn" id="btn-clock" title="点击调节仿真时钟与早晚高峰时段">--:--:-- CST</button>
             <span class="mono muted" id="hud-stats">0机 · 0高铁 · 0铁 · 0交</span>
           </div>
           <button class="btn-pill" id="btn-metar" title="查看 ZSSS 实时气象并切换跑道运行方向">
@@ -207,16 +256,23 @@ export class TinyShaHud {
             <button class="btn" data-speed="4">4×</button>
           </div>
           <button class="btn-pill" id="btn-fids">枢纽大屏</button>
+          <button class="btn-pill" id="btn-telemetry">态势</button>
           <button class="btn-pill" id="btn-ds">数据源</button>
           <button class="btn-pill ${initial.showMetro ? 'active' : ''}" id="btn-metro">地铁</button>
+          <button class="btn-pill ${initial.showTransfers ? 'active' : ''}" id="btn-transfers">换乘</button>
           <button class="btn-pill ${initial.showLabels ? 'active' : ''}" id="btn-labels">标签</button>
           <button class="btn-pill ${initial.showWeatherFx ? 'active' : ''}" id="btn-weather">天气</button>
           <button class="btn-pill" id="btn-sound">音效:关</button>
           <button class="btn-pill" id="btn-eggs">彩蛋 <span id="egg-count">0</span>/${EASTER_EGGS.length}</button>
+          <button class="btn-pill" id="btn-immersive" title="沉浸观景模式 (快捷键 H)">沉浸</button>
         </div>
       </div>
 
+      <button class="btn-pill immersive-restore hidden" id="btn-exit-immersive">👁 沉浸观景 · 按 H 恢复界面</button>
+
       <div class="card popover hidden" id="metar-popover"></div>
+      <div class="card popover clock-popover hidden" id="clock-popover"></div>
+      <div class="card popover telemetry-popover hidden" id="telemetry-popover"></div>
       <div class="card popover hidden" id="egg-popover" style="left:auto;right:14px;"></div>
 
       <div class="card fids-panel hidden" id="fids-panel">
@@ -345,16 +401,29 @@ export class TinyShaHud {
         </div>
       </div>
 
-      <div class="hud-bottom-right" id="inspector-container"></div>
+      <div class="hud-bottom-right">
+        <div id="inspector-container" style="width:100%;"></div>
+        <div class="card minimap-card" id="minimap-card">
+          <div class="card-header" style="margin-bottom:6px;">
+            <div class="card-title" style="font-size:11.5px;">虹桥总览雷达</div>
+            <button class="icon-btn" id="btn-toggle-minimap">收起</button>
+          </div>
+          <div id="minimap-body">
+            <canvas id="minimap-canvas" width="220" height="132"></canvas>
+          </div>
+        </div>
+      </div>
       <div class="toast hidden" id="hud-toast"></div>
     `;
 
     this.topBarEl = this.root.querySelector('.hud-top-bar')!;
-    this.clockEl = this.root.querySelector('#hud-clock')!;
+    this.clockBtnEl = this.root.querySelector('#btn-clock')!;
     this.statsEl = this.root.querySelector('#hud-stats')!;
     this.sourceBadgeEl = this.root.querySelector('#hud-source-badge')!;
     this.metarBtnEl = this.root.querySelector('#btn-metar')!;
     this.metarPopoverEl = this.root.querySelector('#metar-popover')!;
+    this.clockPopoverEl = this.root.querySelector('#clock-popover')!;
+    this.telemetryPopoverEl = this.root.querySelector('#telemetry-popover')!;
     this.eggPopoverEl = this.root.querySelector('#egg-popover')!;
     this.eggCountEl = this.root.querySelector('#egg-count')!;
     this.fidsPanelEl = this.root.querySelector('#fids-panel')!;
@@ -367,11 +436,16 @@ export class TinyShaHud {
     this.dispatchListEl = this.root.querySelector('#dispatch-list')!;
     this.dispatchCardBodyEl = this.root.querySelector('#dispatch-body')!;
     this.inspectorContainerEl = this.root.querySelector('#inspector-container')!;
+    this.minimapCardEl = this.root.querySelector('#minimap-card')!;
+    this.minimapBodyEl = this.root.querySelector('#minimap-body')!;
+    this.minimapCanvasEl = this.root.querySelector('#minimap-canvas')!;
+    this.exitImmersiveBtnEl = this.root.querySelector('#btn-exit-immersive')!;
     this.toastEl = this.root.querySelector('#hud-toast')!;
 
     this.bindTopControls();
     this.bindHubBoardControls();
     this.bindDataSourceControls();
+    this.bindMinimapControls();
 
     this.syncTopBarOffset();
     if (typeof ResizeObserver !== 'undefined') {
@@ -405,20 +479,43 @@ export class TinyShaHud {
     });
 
     this.root.querySelector('#btn-metro')!.addEventListener('click', () => this.actions.onToggleMetro());
+    this.root.querySelector('#btn-transfers')!.addEventListener('click', () => this.actions.onToggleTransfers());
     this.root.querySelector('#btn-labels')!.addEventListener('click', () => this.actions.onToggleLabels());
     this.root.querySelector('#btn-weather')!.addEventListener('click', () => this.actions.onToggleWeather());
     this.root.querySelector('#btn-sound')!.addEventListener('click', () => this.actions.onToggleSound());
+    this.root.querySelector('#btn-immersive')!.addEventListener('click', () => this.actions.onToggleImmersive());
+    this.exitImmersiveBtnEl.addEventListener('click', () => this.actions.onToggleImmersive());
 
     const closeAllPopovers = () => {
       this.metarPopoverOpen = false;
+      this.clockPopoverOpen = false;
+      this.telemetryPopoverOpen = false;
       this.eggPopoverOpen = false;
       this.fidsOpen = false;
       this.dsOpen = false;
       this.metarPopoverEl.classList.add('hidden');
+      this.clockPopoverEl.classList.add('hidden');
+      this.telemetryPopoverEl.classList.add('hidden');
       this.eggPopoverEl.classList.add('hidden');
       this.fidsPanelEl.classList.add('hidden');
       this.dsPanelEl.classList.add('hidden');
     };
+
+    this.clockBtnEl.addEventListener('click', () => {
+      const next = !this.clockPopoverOpen;
+      closeAllPopovers();
+      this.clockPopoverOpen = next;
+      this.clockPopoverEl.classList.toggle('hidden', !next);
+      this.lastClockSignature = '';
+    });
+
+    this.root.querySelector('#btn-telemetry')!.addEventListener('click', () => {
+      const next = !this.telemetryPopoverOpen;
+      closeAllPopovers();
+      this.telemetryPopoverOpen = next;
+      this.telemetryPopoverEl.classList.toggle('hidden', !next);
+      this.lastTelemetrySignature = '';
+    });
 
     this.metarBtnEl.addEventListener('click', () => {
       const next = !this.metarPopoverOpen;
@@ -465,6 +562,44 @@ export class TinyShaHud {
       this.dispatchCollapsed = !this.dispatchCollapsed;
       this.dispatchCardBodyEl.classList.toggle('hidden', this.dispatchCollapsed);
       toggleDispatchBtn.textContent = this.dispatchCollapsed ? '展开' : '收起';
+    });
+  }
+
+  private bindMinimapControls(): void {
+    const toggleBtn = this.root.querySelector<HTMLButtonElement>('#btn-toggle-minimap')!;
+    toggleBtn.addEventListener('click', () => {
+      this.minimapCollapsed = !this.minimapCollapsed;
+      this.minimapBodyEl.classList.toggle('hidden', this.minimapCollapsed);
+      toggleBtn.textContent = this.minimapCollapsed ? '展开' : '收起';
+      this.minimapCardEl.style.width = this.minimapCollapsed ? '140px' : '244px';
+    });
+
+    let dragging = false;
+    const jumpFromEvent = (e: PointerEvent) => {
+      const rect = this.minimapCanvasEl.getBoundingClientRect();
+      const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+      const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+      const wx = -2450 + nx * 3800;
+      const wy = 1950 - ny * 4000;
+      this.actions.onMinimapJump(wx, wy);
+    };
+
+    this.minimapCanvasEl.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      dragging = true;
+      this.minimapCanvasEl.setPointerCapture(e.pointerId);
+      jumpFromEvent(e);
+    });
+    this.minimapCanvasEl.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      e.stopPropagation();
+      jumpFromEvent(e);
+    });
+    this.minimapCanvasEl.addEventListener('pointerup', (e) => {
+      if (!dragging) return;
+      e.stopPropagation();
+      dragging = false;
+      this.minimapCanvasEl.releasePointerCapture(e.pointerId);
     });
   }
 
@@ -1000,14 +1135,23 @@ export class TinyShaHud {
   }
 
   public update(state: HudState): void {
-    this.clockEl.textContent =
-      new Date().toLocaleTimeString('zh-CN', {
-        timeZone: 'Asia/Shanghai',
-        hour12: false,
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      }) + ' CST';
+    this.root.classList.toggle('hud-immersive', state.immersiveMode);
+    this.exitImmersiveBtnEl.classList.toggle('hidden', !state.immersiveMode);
+
+    const timeStr = state.simNowDate.toLocaleTimeString('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    this.clockBtnEl.textContent = state.isPaused
+      ? `⏸ ${timeStr.slice(0, 5)} 暂停`
+      : state.isSimTimeCustom
+        ? `⏱ ${timeStr.slice(0, 5)} 模拟`
+        : `${timeStr} CST`;
+    this.clockBtnEl.classList.toggle('sim-active', state.isSimTimeCustom && !state.isPaused);
+    this.clockBtnEl.classList.toggle('paused', state.isPaused);
 
     this.statsEl.textContent = `${state.aircraftCount}机 · ${state.hsrCount}高铁 · ${state.metroCount}铁 · ${state.busCount}交`;
 
@@ -1102,13 +1246,18 @@ export class TinyShaHud {
     });
 
     this.root.querySelector('#btn-fids')!.classList.toggle('active', this.fidsOpen);
+    this.root.querySelector('#btn-telemetry')!.classList.toggle('active', this.telemetryPopoverOpen);
     this.root.querySelector('#btn-ds')!.classList.toggle('active', this.dsOpen);
     this.root.querySelector('#btn-metro')!.classList.toggle('active', state.showMetro);
+    this.root.querySelector('#btn-transfers')!.classList.toggle('active', state.showTransfers);
     this.root.querySelector('#btn-labels')!.classList.toggle('active', state.showLabels);
     this.root.querySelector('#btn-weather')!.classList.toggle('active', state.showWeatherFx);
     const soundBtn = this.root.querySelector<HTMLButtonElement>('#btn-sound')!;
     soundBtn.classList.toggle('active', state.soundEnabled);
     soundBtn.textContent = state.soundEnabled ? '音效:开' : '音效:关';
+
+    this.renderClockPopover(state);
+    this.renderTelemetryPopover(state);
 
     const rowsChanged = state.fidsRows !== this.lastFidsRows;
     this.lastFidsRows = state.fidsRows;
@@ -1188,6 +1337,154 @@ export class TinyShaHud {
     this.renderInspector(state);
   }
 
+  private renderClockPopover(state: HudState): void {
+    if (!this.clockPopoverOpen) return;
+    const simMin = getShanghaiMinutesOfDay(state.simNowDate);
+    const rounded5 = Math.floor(simMin / 5) * 5;
+    const hh = String(Math.floor(simMin / 60)).padStart(2, '0');
+    const mm = String(simMin % 60).padStart(2, '0');
+    const sig = `${rounded5}:${state.isSimTimeCustom}:${state.isPaused}`;
+    if (sig === this.lastClockSignature) return;
+    this.lastClockSignature = sig;
+
+    const presets: { label: string; min: number | null }[] = [
+      { label: '07:30 早高峰', min: 7 * 60 + 30 },
+      { label: '12:30 午间', min: 12 * 60 + 30 },
+      { label: '18:30 晚高峰', min: 18 * 60 + 30 },
+      { label: '22:00 夜航', min: 22 * 60 },
+      { label: '同步实时', min: null },
+    ];
+
+    this.clockPopoverEl.innerHTML = `
+      <div class="card-header" style="margin-bottom:4px;">
+        <div class="card-title">仿真时钟漫游 · ${hh}:${mm} CST</div>
+        <button class="icon-btn" id="btn-clock-pause">${state.isPaused ? '▶ 继续 (Space)' : '⏸ 暂停 (Space)'}</button>
+      </div>
+      <div class="muted" style="font-size:10.5px;">拖动滑块或选择时段，联动切换天色光影与真实时刻表航班/高铁潮汐。</div>
+      <input type="range" min="0" max="1435" step="5" value="${rounded5}" class="time-slider" id="sim-time-slider" />
+      <div class="time-presets">
+        ${presets
+          .map((p) => {
+            const isAct = p.min === null ? !state.isSimTimeCustom : state.isSimTimeCustom && Math.abs(simMin - p.min) <= 10;
+            return `<button class="btn ${isAct ? 'active' : ''}" data-sim-preset="${p.min === null ? 'live' : p.min}">${p.label}</button>`;
+          })
+          .join('')}
+      </div>
+    `;
+
+    this.clockPopoverEl.querySelector('#btn-clock-pause')?.addEventListener('click', () => {
+      this.actions.onTogglePause();
+    });
+    const slider = this.clockPopoverEl.querySelector<HTMLInputElement>('#sim-time-slider');
+    slider?.addEventListener('input', () => {
+      this.actions.onSetSimMinutes(Number(slider.value));
+    });
+    this.clockPopoverEl.querySelectorAll<HTMLButtonElement>('[data-sim-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.simPreset;
+        this.actions.onSetSimMinutes(val === 'live' ? null : Number(val));
+      });
+    });
+  }
+
+  private renderTelemetryPopover(state: HudState): void {
+    if (!this.telemetryPopoverOpen) return;
+    const t = state.telemetry;
+    const sig = `${t.hourlyFlights}:${t.taxiQueueCount}:${t.hsrNextHourCount}:${t.t2Occupied}:${t.t1Occupied}:${t.remoteOccupied}:${t.runwayFlow}:${t.trackStates.join('')}`;
+    if (sig === this.lastTelemetrySignature) return;
+    this.lastTelemetrySignature = sig;
+
+    const pct = (occ: number, tot: number) => (tot > 0 ? Math.min(100, Math.round((occ / tot) * 100)) : 0);
+    const flowDesc = t.runwayFlow === 'NORTH_36' ? '向北运行 · 36L起飞 / 36R降落' : '向南运行 · 18R起飞 / 18L降落';
+
+    this.telemetryPopoverEl.innerHTML = `
+      <div class="card-header" style="margin-bottom:6px;">
+        <div class="card-title">虹桥枢纽 AOC 运行态势</div>
+        <span class="badge badge-takeoff">${t.runwayFlow === 'NORTH_36' ? 'NORTH 36' : 'SOUTH 18'}</span>
+      </div>
+      <div class="muted" style="font-size:10.5px;margin-bottom:8px;">${flowDesc}</div>
+      <div class="grid-2" style="margin-top:0;margin-bottom:10px;">
+        <div class="kv"><div class="kv-label">本小时计划起降</div><div class="kv-val mono">${t.hourlyFlights} 班</div></div>
+        <div class="kv"><div class="kv-label">滑行/等待队列</div><div class="kv-val mono">${t.taxiQueueCount} 架</div></div>
+        <div class="kv"><div class="kv-label">未来1h高铁开行</div><div class="kv-val mono">${t.hsrNextHourCount} 趟</div></div>
+        <div class="kv"><div class="kv-label">在线轨道/接驳</div><div class="kv-val mono">${t.activeTransitCount} 车组</div></div>
+      </div>
+      <div class="occ-row"><span>T2 廊桥机位占用</span><span class="mono">${t.t2Occupied} / ${t.t2Total}</span></div>
+      <div class="occ-bar"><div class="occ-fill" style="width:${pct(t.t2Occupied, t.t2Total)}%"></div></div>
+      <div class="occ-row"><span>T1 廊桥机位占用</span><span class="mono">${t.t1Occupied} / ${t.t1Total}</span></div>
+      <div class="occ-bar"><div class="occ-fill" style="width:${pct(t.t1Occupied, t.t1Total)}%"></div></div>
+      <div class="occ-row"><span>远机位 / 公务机坪</span><span class="mono">${t.remoteOccupied} / ${t.remoteTotal}</span></div>
+      <div class="occ-bar"><div class="occ-fill amber" style="width:${pct(t.remoteOccupied, t.remoteTotal)}%"></div></div>
+      <div style="font-size:11px;font-weight:600;margin-top:8px;">虹桥站 16 股道实时占用（绿停靠 · 蓝进站 · 橙出站）</div>
+      <div class="track-heat-grid">
+        ${t.trackStates
+          .map((st, idx) => {
+            const cls =
+              st === 'BOARDING' ? 'boarding' : st === 'ARRIVING' ? 'arriving' : st === 'DEPARTING' ? 'departing' : '';
+            const title = t.trackTrainNos[idx] ? `${idx + 1}道 · ${t.trackTrainNos[idx]}` : `${idx + 1}道 空闲`;
+            return `<div class="track-cell ${cls}" title="${title}">${idx + 1}</div>`;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  private renderTransferBlock(suggestions: TransferSuggestion[], showTransfers: boolean): { html: string; bind: (root: HTMLElement) => void } {
+    const html = `
+      <div class="transfer-section">
+        <div class="transfer-header">
+          <span>空铁轨换乘衔接推荐</span>
+          <button class="icon-btn" id="btn-insp-transfers">${showTransfers ? '隐藏通廊' : '显示换乘通廊'}</button>
+        </div>
+        <div class="transfer-list">
+          ${
+            suggestions.length > 0
+              ? suggestions
+                  .map(
+                    (s) => `
+                  <button class="transfer-chip" data-transfer-id="${s.id}">
+                    <div style="min-width:0;">
+                      <div style="font-size:11.5px;font-weight:700;display:flex;align-items:center;gap:5px;">
+                        <span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${s.color};flex-shrink:0;"></span>
+                        <span>${s.code}</span>
+                        <span class="muted" style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${s.title}</span>
+                      </div>
+                      <div class="muted" style="font-size:10px;margin-top:1px;">${s.detail}</div>
+                    </div>
+                    <span class="badge badge-taxi" style="flex-shrink:0;">${s.tag}</span>
+                  </button>
+                `,
+                  )
+                  .join('')
+              : '<div class="muted" style="font-size:10.5px;">当前时段暂无近距可衔接班次</div>'
+          }
+        </div>
+      </div>
+    `;
+
+    const bind = (container: HTMLElement) => {
+      container.querySelector('#btn-insp-transfers')?.addEventListener('click', () => {
+        this.actions.onToggleTransfers();
+      });
+      const byId = new Map(suggestions.map((s) => [s.id, s]));
+      container.querySelectorAll<HTMLElement>('[data-transfer-id]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const item = byId.get(el.dataset.transferId || '');
+          if (!item) return;
+          if (item.kind === 'flight' && item.fidsRow) {
+            this.actions.onSelectFidsFlight(item.fidsRow);
+          } else if (item.kind === 'hsr' && item.trainCode) {
+            this.actions.onSelectHsrTrain(item.trainCode);
+          } else if (item.kind === 'metro' && item.lineId) {
+            this.actions.onSelectMetroLine(item.lineId);
+          }
+        });
+      });
+    };
+
+    return { html, bind };
+  }
+
   private renderInspector(state: HudState): void {
     const selected = state.selected;
     if (!selected) {
@@ -1203,9 +1500,12 @@ export class TinyShaHud {
       const isFollowing = state.followEntityId === ac.id;
       const gpsMatch = state.lastTailGps?.aircraftId === ac.id ? state.lastTailGps : null;
       const isLoadingGps = state.gpsLoadingId === ac.id;
-      const sig = `ac:${ac.id}:${ac.phase}:${ac.altitudeFt}:${ac.speedKt}:${isFollowing}:${isLoadingGps}:${ac.liveGpsUpdatedAt ?? ''}`;
+      const simMinBucket = Math.floor(getShanghaiMinutesOfDay(state.simNowDate) / 5);
+      const sig = `ac:${ac.id}:${ac.phase}:${ac.altitudeFt}:${ac.speedKt}:${isFollowing}:${isLoadingGps}:${ac.liveGpsUpdatedAt ?? ''}:${state.showTransfers}:${simMinBucket}`;
       if (sig === this.lastInspectorSignature) return;
       this.lastInspectorSignature = sig;
+      const transfers = this.actions.onGetTransfersForAircraft(ac);
+      const tfBlock = this.renderTransferBlock(transfers, state.showTransfers);
 
       const liveryBadge = ac.isC919Special
         ? '<span class="badge badge-c919">C919</span>'
@@ -1268,8 +1568,10 @@ export class TinyShaHud {
                 </div>`
               : ''
           }
+          ${tfBlock.html}
         </div>
       `;
+      tfBlock.bind(this.inspectorContainerEl);
       this.inspectorContainerEl.querySelector('#btn-follow')?.addEventListener('click', () => {
         this.actions.onToggleFollow(ac.id);
       });
@@ -1279,9 +1581,12 @@ export class TinyShaHud {
     } else if (selected.kind === 'hsr') {
       const tr = selected.train;
       const isFollowing = state.followEntityId === tr.id;
-      const sig = `hsr:${tr.id}:${tr.trainNo}:${tr.status}:${Math.round(tr.speedKmh)}:${isFollowing}`;
+      const simMinBucket = Math.floor(getShanghaiMinutesOfDay(state.simNowDate) / 5);
+      const sig = `hsr:${tr.id}:${tr.trainNo}:${tr.status}:${Math.round(tr.speedKmh)}:${isFollowing}:${state.showTransfers}:${simMinBucket}`;
       if (sig === this.lastInspectorSignature) return;
       this.lastInspectorSignature = sig;
+      const transfers = this.actions.onGetTransfersForHsr(tr);
+      const tfBlock = this.renderTransferBlock(transfers, state.showTransfers);
 
       const stLabel =
         tr.status === 'BOARDING'
@@ -1325,8 +1630,10 @@ export class TinyShaHud {
             <div class="kv"><div class="kv-label">当前状态</div><div class="kv-val">${stLabel}</div></div>
             <div class="kv"><div class="kv-label">时刻 / 编组</div><div class="kv-val mono">${tr.schedTimeStr || '--:--'} · ${tr.carCount}节</div></div>
           </div>
+          ${tfBlock.html}
         </div>
       `;
+      tfBlock.bind(this.inspectorContainerEl);
       this.inspectorContainerEl.querySelector('#btn-follow')?.addEventListener('click', () => {
         this.actions.onToggleFollow(tr.id);
       });
