@@ -708,7 +708,7 @@ function buildSearchItems(): SearchItem[] {
   return items;
 }
 
-const commandPalette = new CommandPalette(hudRoot, buildSearchItems);
+const commandPalette = new CommandPalette(document.body, buildSearchItems);
 
 const hud = new TinyShaHud(
   hudRoot,

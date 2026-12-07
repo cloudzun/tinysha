@@ -94,8 +94,24 @@ body {
   bottom: 14px;
   right: 14px;
   flex-direction: column;
+  flex-wrap: nowrap;
   align-items: flex-end;
-  max-width: min(340px, 46vw);
+  max-width: min(350px, 46vw);
+  max-height: calc(100vh - var(--hud-top-offset, 102px) - 18px);
+}
+
+#inspector-container {
+  min-height: 0;
+  overflow-y: auto;
+  border-radius: 16px;
+}
+
+#inspector-container .card {
+  overflow: visible;
+}
+
+.hud-bottom-right .minimap-card {
+  flex-shrink: 0;
 }
 
 .pill {
