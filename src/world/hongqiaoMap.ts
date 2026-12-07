@@ -102,6 +102,28 @@ export const OSM_RUNWAYS: OsmRunwaySegment[] = (osmHub.runways ?? [])
     };
   });
 
+export interface OsmStandSpec {
+  ref: string;
+  boardGate: string;
+  terminal: 'T2' | 'T1' | 'FBO';
+  isRemote: boolean;
+  isIntl: boolean;
+  nose: Point2D;
+  gatePos?: Point2D;
+  leadIn: Point2D[];
+}
+
+export const OSM_STANDS: OsmStandSpec[] = (osmHub.stands ?? []).map((st) => ({
+  ref: st.ref,
+  boardGate: st.boardGate ?? '',
+  terminal: st.terminal as OsmStandSpec['terminal'],
+  isRemote: Boolean(st.isRemote),
+  isIntl: Boolean(st.isIntl),
+  nose: latLonToWorld(st.nose[0], st.nose[1]),
+  gatePos: st.gatePos ? latLonToWorld(st.gatePos[0], st.gatePos[1]) : undefined,
+  leadIn: (st.leadIn ?? []).map(([lat, lon]) => latLonToWorld(lat, lon)),
+}));
+
 export interface BusHubSpec {
   id: 'EAST_HUB' | 'WEST_HUB' | 'T1_STOP';
   name: string;

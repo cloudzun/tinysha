@@ -49,6 +49,8 @@ const OVERPASS_QUERY = `[out:json][timeout:180];
   way["railway"="rail"](31.170,121.300,31.224,121.324);
   node["railway"="station"](31.180,121.305,31.210,121.355);
   node["station"="subway"](31.180,121.305,31.210,121.355);
+  node["aeroway"="parking_position"](31.186,121.318,31.206,121.346);
+  node["aeroway"="gate"](31.186,121.318,31.206,121.346);
   node["highway"="bus_stop"](31.180,121.305,31.210,121.355);
   node["public_transport"](31.180,121.305,31.210,121.355);
   node["amenity"="bus_station"](31.180,121.305,31.210,121.355);
@@ -607,6 +609,153 @@ function collectRunways({ ways }) {
   return runways;
 }
 
+function collectStands({ nodes, ways }) {
+  const parkNodeByRef = new Map();
+  const gateNodeByRef = new Map();
+  for (const n of nodes.values()) {
+    const t = n.tags ?? {};
+    if (t.aeroway === 'parking_position' && t.ref) {
+      parkNodeByRef.set(String(t.ref).trim(), [n.lat, n.lon]);
+    } else if (t.aeroway === 'gate' && t.ref) {
+      gateNodeByRef.set(String(t.ref).trim(), [n.lat, n.lon]);
+    }
+  }
+
+  const distM = (a, b) => {
+    const [ax, ay] = toMeters(a);
+    const [bx, by] = toMeters(b);
+    return Math.hypot(bx - ax, by - ay);
+  };
+
+  const leadInByRef = new Map();
+  for (const w of ways.values()) {
+    if (w.tags?.aeroway !== 'parking_position' || !w.coords || w.coords.length < 2) continue;
+    let ref = (w.tags.ref ?? '').trim();
+    if (!ref && Array.isArray(w.refs)) {
+      for (const nid of w.refs) {
+        const pn = nodes.get(nid);
+        if (pn?.tags?.aeroway === 'parking_position' && pn.tags?.ref) {
+          ref = String(pn.tags.ref).trim();
+          break;
+        }
+      }
+    }
+    if (!ref) {
+      const c0 = w.coords[0];
+      const c1 = w.coords[w.coords.length - 1];
+      let bestDist = 4.0;
+      for (const [pRef, pCoord] of parkNodeByRef.entries()) {
+        const d = Math.min(distM(c0, pCoord), distM(c1, pCoord));
+        if (d < bestDist) {
+          bestDist = d;
+          ref = pRef;
+        }
+      }
+    }
+    if (!ref) continue;
+    const nose = parkNodeByRef.get(ref);
+    let ordered = [...w.coords];
+    if (nose && distM(ordered[0], nose) < distM(ordered[ordered.length - 1], nose)) {
+      ordered.reverse();
+    }
+    leadInByRef.set(ref, simplifyDP(ordered, 1.5, false).map(roundCoord));
+  }
+
+  const stands = [];
+  const pushStand = ({ ref, boardGate, terminal, isRemote, isIntl, osmGateRef }) => {
+    let nose = parkNodeByRef.get(ref);
+    const gatePos = osmGateRef ? gateNodeByRef.get(osmGateRef) : undefined;
+    if (!nose && gatePos) {
+      // Fallback for T2 central stands (247/249) lacking an OSM parking_position node
+      nose = roundCoord([
+        gatePos[0] + 15 / METERS_PER_DEG_LAT,
+        gatePos[1] + 16 / METERS_PER_DEG_LON,
+      ]);
+    }
+    if (!nose) return;
+    const rawLeadIn = leadInByRef.get(ref);
+    const leadIn =
+      rawLeadIn && rawLeadIn.length >= 2
+        ? rawLeadIn
+        : [roundCoord([nose[0], nose[1] + 45 / METERS_PER_DEG_LON]), roundCoord(nose)];
+    stands.push({
+      ref,
+      boardGate,
+      terminal,
+      isRemote: Boolean(isRemote),
+      isIntl: Boolean(isIntl),
+      nose: roundCoord(nose),
+      ...(gatePos ? { gatePos: roundCoord(gatePos) } : {}),
+      leadIn,
+    });
+  };
+
+  // T2 Contact Stands (45): 221-240 -> gates 21-40, 246-250 -> gates 46-50, 256-275 -> gates 56-75
+  for (let i = 21; i <= 40; i++) {
+    pushStand({
+      ref: String(200 + i),
+      boardGate: String(i),
+      terminal: 'T2',
+      isRemote: false,
+      isIntl: false,
+      osmGateRef: String(i),
+    });
+  }
+  for (let i = 46; i <= 50; i++) {
+    pushStand({
+      ref: String(200 + i),
+      boardGate: String(i),
+      terminal: 'T2',
+      isRemote: false,
+      isIntl: false,
+      osmGateRef: String(i),
+    });
+  }
+  for (let i = 56; i <= 75; i++) {
+    pushStand({
+      ref: String(200 + i),
+      boardGate: String(i),
+      terminal: 'T2',
+      isRemote: false,
+      isIntl: false,
+      osmGateRef: String(i),
+    });
+  }
+
+  // T1 Contact Stands (13): International T01-T15 (blue) & Domestic T20-T27 (green)
+  const t1Specs = [
+    ['101', 'T01', true, '2'],
+    ['102', 'T02', true, '3'],
+    ['109', 'T09', true, '4'],
+    ['110', 'T10', true, '5'],
+    ['111', 'T11', true, '6'],
+    ['112', 'T12', true, '8'],
+    ['113', 'T13', true, '9'],
+    ['114', 'T14', true, '10'],
+    ['115', 'T15', true, '11'],
+    ['120', 'T20', false, '12'],
+    ['121', 'T21', false, '14'],
+    ['126', 'T26', false, '15'],
+    ['127', 'T27', false, '16'],
+  ];
+  for (const [ref, boardGate, isIntl, osmGateRef] of t1Specs) {
+    pushStand({ ref, boardGate, terminal: 'T1', isRemote: false, isIntl, osmGateRef });
+  }
+
+  // Representative Real Remote & FBO Stands (12)
+  for (const ref of ['214', '216', '281', '283']) {
+    pushStand({ ref, boardGate: '', terminal: 'T2', isRemote: true, isIntl: false });
+  }
+  for (const ref of ['318', '320', '338', '340']) {
+    pushStand({ ref, boardGate: '', terminal: 'T1', isRemote: true, isIntl: false });
+  }
+  for (const ref of ['510', '511', '517', '521']) {
+    pushStand({ ref, boardGate: '', terminal: 'FBO', isRemote: true, isIntl: false });
+  }
+
+  return stands;
+}
+
 function meanPoint(points, fallback) {
   if (!points.length) return fallback;
   let lat = 0;
@@ -764,6 +913,7 @@ function buildOfflineFallback() {
       aprons: existing.aprons ?? [],
       taxiways: existing.taxiways ?? [],
       runways: existing.runways ?? [],
+      stands: existing.stands ?? [],
       transitPois: existing.transitPois ?? DEFAULT_TRANSIT_POIS,
     };
   }
@@ -788,6 +938,7 @@ async function main() {
   let aprons = [];
   let taxiways = [];
   let runways = [];
+  let stands = [];
   let transitPois;
 
   if (dataset) {
@@ -796,6 +947,7 @@ async function main() {
     aprons = collectAprons(dataset);
     taxiways = collectTaxiways(dataset);
     runways = collectRunways(dataset);
+    stands = collectStands(dataset);
     transitPois = collectTransitPois(dataset);
   } else {
     const fb = buildOfflineFallback();
@@ -807,6 +959,7 @@ async function main() {
     aprons = fb.aprons ?? [];
     taxiways = fb.taxiways ?? [];
     runways = fb.runways ?? [];
+    stands = fb.stands ?? [];
     transitPois = fb.transitPois;
   }
 
@@ -820,6 +973,7 @@ async function main() {
     aprons,
     taxiways,
     runways,
+    stands,
     transitPois,
   };
 
@@ -833,7 +987,7 @@ async function main() {
   console.log(`Wrote ${path.relative(REPO_ROOT, OUT_PATH)} (${bytes} bytes, ${(bytes / 1024).toFixed(1)} KB)`);
   console.log(`Buildings (${buildings.length}):`, byKind);
   console.log(`Rail lines (${railLines.length}):`, railByKind);
-  console.log(`Aprons: ${aprons.length}, Taxiways: ${taxiways.length}, Runways: ${runways.length}`);
+  console.log(`Aprons: ${aprons.length}, Taxiways: ${taxiways.length}, Runways: ${runways.length}, Stands: ${stands.length}`);
   console.log('Transit POIs:', transitPois);
 }
 

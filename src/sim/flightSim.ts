@@ -71,6 +71,13 @@ interface InternalAircraft extends AircraftState {
   holdShortEnteredSeq?: number;
 }
 
+function normalizeBoardGate(raw?: string): string {
+  if (!raw) return '';
+  const clean = raw.trim().toUpperCase();
+  const m = /^T(\d)$/.exec(clean);
+  return m ? `T0${m[1]}` : clean;
+}
+
 function taxiPhasePriority(phase: AircraftState['phase']): number {
   switch (phase) {
     case 'TAKEOFF':
@@ -466,6 +473,29 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     this.onDispatchCallback?.(entry);
   }
 
+  private pickWellSpacedGate(candidates: GateSpec[]): GateSpec | null {
+    if (candidates.length === 0) return null;
+    const occupiedGates = this.aircraft.map((a) => a.targetGate);
+    const wellSpaced = candidates.filter(
+      (g) => !occupiedGates.some((og) => Math.hypot(og.x - g.x, og.y - g.y) < 55),
+    );
+    const pool = wellSpaced.length > 0 ? wellSpaced : candidates;
+    let best = pool[0];
+    let bestMinDist = -1;
+    for (const cand of pool) {
+      let minDist = Infinity;
+      for (const og of occupiedGates) {
+        const d = Math.hypot(og.x - cand.x, og.y - cand.y);
+        if (d < minDist) minDist = d;
+      }
+      if (minDist > bestMinDist) {
+        bestMinDist = minDist;
+        best = cand;
+      }
+    }
+    return best;
+  }
+
   private allocateGateForVariFlight(rec: VariFlightRecord): GateSpec | null {
     const occupied = new Set(this.aircraft.map((a) => a.gateId));
     if (rec.standGate) {
@@ -473,21 +503,37 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
       if (exact) return exact;
     }
 
+    const normBg = normalizeBoardGate(rec.boardGate);
+    if (normBg) {
+      const byBoard = GATES.find(
+        (g) => g.boardGate === normBg && g.terminal === rec.terminal && !occupied.has(g.id),
+      );
+      if (byBoard) return byBoard;
+    }
+
     const mapped = mapVariFlightModel(rec.ftype, rec.genericModel, rec.registration);
     const isWide = AIRCRAFT_SPECS[mapped.model].isWidebody;
 
-    if (rec.isRemoteBridge && rec.terminal === 'T2') {
-      const remote = GATES.find((g) => g.terminal === 'T2' && g.isRemote && !occupied.has(g.id));
-      if (remote) return remote;
+    if (rec.isRemoteBridge && (rec.terminal === 'T2' || rec.terminal === 'T1')) {
+      const remotes = GATES.filter(
+        (g) => g.terminal === rec.terminal && g.isRemote && !occupied.has(g.id),
+      );
+      const pickedRemote = this.pickWellSpacedGate(remotes);
+      if (pickedRemote) return pickedRemote;
     }
 
     const sameTerm = GATES.filter(
-      (g) => g.terminal === rec.terminal && !occupied.has(g.id) && (!isWide || g.isWidebodyCapable),
+      (g) =>
+        g.terminal === rec.terminal &&
+        !g.isRemote &&
+        !occupied.has(g.id) &&
+        (!isWide || g.isWidebodyCapable),
     );
-    if (sameTerm.length > 0) return sameTerm[0];
+    const pickedContact = this.pickWellSpacedGate(sameTerm);
+    if (pickedContact) return pickedContact;
 
     const fallback = GATES.filter((g) => g.terminal === rec.terminal && !occupied.has(g.id));
-    return fallback[0] ?? null;
+    return this.pickWellSpacedGate(fallback);
   }
 
   /**
@@ -565,8 +611,8 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
         : isDep
           ? `${rec.terminal}值机`
           : `${rec.terminal}到达`,
-      boardGate: rec.boardGate || undefined,
-      standGate: rec.standGate || undefined,
+      boardGate: rec.boardGate || gate.boardGate,
+      standGate: rec.standGate || gate.id,
       ontimeRate: rec.ontimeRate || undefined,
       aircraftAge: rec.aircraftAge,
       delayReason: rec.delayReason || undefined,
@@ -626,10 +672,11 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     const sameTerminal = GATES.filter(
       (g) => g.terminal === seed.terminal && !occupied.has(g.id) && (!isWide || g.isWidebodyCapable),
     );
-    if (sameTerminal.length > 0) return sameTerminal[0];
+    const picked = this.pickWellSpacedGate(sameTerminal);
+    if (picked) return picked;
 
     const fallbackTerminal = GATES.filter((g) => g.terminal === seed.terminal && !occupied.has(g.id));
-    return fallbackTerminal[0] ?? null;
+    return this.pickWellSpacedGate(fallbackTerminal);
   }
 
   private nextScheduleSeed(direction?: 'ARR' | 'DEP'): ScheduledFlightSeed {
@@ -690,6 +737,8 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
       jetbridgeExtend: phase === 'PARKED' && !gate.isRemote ? 1 : 0,
       scheduleId: seed.scheduleId,
       checkinZone: seed.checkinZone,
+      boardGate: gate.boardGate,
+      standGate: gate.id,
       isDelayed: (seed.delayMin ?? 0) > 0,
       routeQueue: [],
       targetGate: gate,
@@ -1380,7 +1429,7 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
         // Real ATC "Line up and wait": allow next departure to enter LINEUP once preceding takeoff is >1100m downrange
         const pr = projectOntoRunway(rwy, other);
         const sTraveled = this.flow === 'NORTH_36' ? pr.sFromSouth : pr.sFromNorth;
-        if (sTraveled < 950 || other.speedKt < 82) return true;
+        if (sTraveled < 800 || other.speedKt < 72) return true;
         continue;
       }
       if ((other.phase === 'TAXI_IN' || other.phase === 'TAXI_OUT') && this.isOnTakeoffRunway(other, 46)) {
@@ -1536,7 +1585,7 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
             this.pushLog(
               ac.isC919Special ? 'C919' : 'TAXI',
               ac.id,
-              `${ac.flightNumber} 滑入 ${ac.terminal}-${ac.gateId} ${ac.hasJetbridge ? '廊桥对接' : '停机坪'}`,
+              `${ac.flightNumber} 滑入 ${ac.terminal}-${ac.gateId}${ac.targetGate.boardGate ? ` (${ac.targetGate.boardGate}口)` : ''} ${ac.hasJetbridge ? '廊桥对接' : '远机位'}`,
               `旅客下机 · 地面勤务保障中`,
             );
           }

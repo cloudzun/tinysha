@@ -1,10 +1,10 @@
 import {
   OSM_BUILDINGS,
+  OSM_STANDS,
   OSM_TAXIWAYS,
   type Point2D,
   projectOntoRunway,
   RUNWAYS,
-  runwayHeadingDeg,
   runwayPointFromEnd,
 } from '../world/hongqiaoMap';
 
@@ -25,14 +25,17 @@ export interface TaxiEdge {
 
 export interface GateSpec {
   id: string;
+  boardGate?: string;
   terminal: 'T1' | 'T2' | 'FBO';
   nodeId: string;
   pushbackNodeId: string;
   x: number;
   y: number;
+  nosePos?: Point2D;
   parkedHeading: number;
   isWidebodyCapable: boolean;
   isRemote?: boolean;
+  isIntl?: boolean;
   wallAnchor?: Point2D;
 }
 
@@ -402,168 +405,115 @@ const t1Building = OSM_BUILDINGS.find((b) => b.name.includes('1号航站楼') ||
 const t2Ring = t2Building?.rings[0] ?? [];
 const t1Ring = t1Building?.rings[0] ?? [];
 
-function registerGate(opts: {
-  id: string;
-  terminal: 'T1' | 'T2' | 'FBO';
-  x: number;
-  y: number;
-  parkedHeading: number;
-  isWidebodyCapable: boolean;
-  isRemote?: boolean;
-  attachRef?: Point2D;
-  attachPrefix?: RegExp;
-  wallRing?: Point2D[];
-}): void {
-  const pushNodeId = ensureApronAttachNode(
-    opts.attachRef ?? { x: opts.x, y: opts.y },
-    opts.attachPrefix,
-  );
-  const gateNodeId = `G_${opts.id}`;
-  addNodeInternal(gateNodeId, opts.x, opts.y, 'gate', opts.id);
-  connectInternal(gateNodeId, pushNodeId, `Stand-${opts.id}`, false);
+const WIDEBODY_STANDS = new Set([
+  '228', '229', '230', '233', '234', '237', '238', '240',
+  '246', '248', '250',
+  '257', '258', '259', '260', '263', '264', '267', '268', '270',
+  '214', '216', '281', '283',
+  '109', '110', '111', '114', '115', '120', '121', '318', '320',
+]);
 
+function ptInRing(p: Point2D, ring: Point2D[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i].x;
+    const yi = ring[i].y;
+    const xj = ring[j].x;
+    const yj = ring[j].y;
+    if ((yi > p.y) !== (yj > p.y) && p.x < ((xj - xi) * (p.y - yi)) / (yj - yi || 1e-9) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+for (const st of OSM_STANDS) {
+  const ring = st.terminal === 'T2' ? t2Ring : st.terminal === 'T1' ? t1Ring : [];
   const wallAnchor =
-    !opts.isRemote && opts.wallRing && opts.wallRing.length > 1
-      ? nearestOnPolygon({ x: opts.x, y: opts.y }, opts.wallRing)
+    !st.isRemote && ring.length > 1
+      ? nearestOnPolygon(st.gatePos ?? st.nose, ring)
       : undefined;
 
+  // Derive exact parked heading from final OSM lead-in segment entering st.nose
+  let parkedHeading = 270;
+  if (st.leadIn.length >= 2) {
+    const pPre = st.leadIn[st.leadIn.length - 2];
+    const pLast = st.leadIn[st.leadIn.length - 1];
+    if (distPt(pPre, pLast) > 0.5) {
+      parkedHeading = ((Math.atan2(pLast.x - pPre.x, pLast.y - pPre.y) * 180) / Math.PI + 360) % 360;
+    }
+  } else if (wallAnchor && distPt(st.nose, wallAnchor) > 1) {
+    parkedHeading =
+      ((Math.atan2(wallAnchor.x - st.nose.x, wallAnchor.y - st.nose.y) * 180) / Math.PI + 360) % 360;
+  }
+
+  const rad = (parkedHeading * Math.PI) / 180;
+  const fx = Math.sin(rad);
+  const fy = Math.cos(rad);
+
+  // Back aircraft fuselage center ~19m behind nosewheel stop, maintaining >=32m wall clearance
+  let backDist = 19;
+  let gx = st.nose.x - fx * backDist;
+  let gy = st.nose.y - fy * backDist;
+  while (
+    backDist < 36 &&
+    ((wallAnchor && distPt({ x: gx, y: gy }, wallAnchor) < 32) ||
+      (ring.length > 2 && ptInRing({ x: gx, y: gy }, ring)))
+  ) {
+    backDist += 2;
+    gx = st.nose.x - fx * backDist;
+    gy = st.nose.y - fy * backDist;
+  }
+
+  const attachPt = st.leadIn[0] ?? { x: gx - fx * 35, y: gy - fy * 35 };
+  const pushNodeId = ensureApronAttachNode(attachPt);
+
+  // Build intermediate curved lead-in nodes between attachPt and gate center
+  let prevId = pushNodeId;
+  let prevPt: Point2D = TAXI_NODES.get(pushNodeId) ?? attachPt;
+  for (let i = 0; i < st.leadIn.length - 1; i++) {
+    const pt = st.leadIn[i];
+    if (distPt(prevPt, pt) < 12) continue;
+    if (distPt(pt, { x: gx, y: gy }) < 12) continue;
+    // Skip any point already past gate center along forward heading
+    if ((pt.x - gx) * fx + (pt.y - gy) * fy > 2) continue;
+    const midId = `lead_${st.ref}_${i}`;
+    addNodeInternal(midId, pt.x, pt.y, 'apron', `Stand-${st.ref}`);
+    connectInternal(prevId, midId, `Stand-${st.ref}`, false);
+    prevId = midId;
+    prevPt = pt;
+  }
+
+  const gateNodeId = `G_${st.ref}`;
+  addNodeInternal(gateNodeId, gx, gy, 'gate', st.ref);
+  connectInternal(prevId, gateNodeId, `Stand-${st.ref}`, false);
+
+  // Visual-only final yellow lead-in strip reaching nosewheel stop mark at st.nose
+  if (distPt({ x: gx, y: gy }, st.nose) > 1) {
+    TAXI_SEGMENTS.push({
+      a: { x: gx, y: gy },
+      b: { x: st.nose.x, y: st.nose.y },
+      name: `Stand-${st.ref}`,
+      isRunwayLink: false,
+    });
+  }
+
   GATES.push({
-    id: opts.id,
-    terminal: opts.terminal,
+    id: st.ref,
+    boardGate: st.boardGate || undefined,
+    terminal: st.terminal,
     nodeId: gateNodeId,
     pushbackNodeId: pushNodeId,
-    x: opts.x,
-    y: opts.y,
-    parkedHeading: opts.parkedHeading,
-    isWidebodyCapable: opts.isWidebodyCapable,
-    isRemote: opts.isRemote,
+    x: gx,
+    y: gy,
+    nosePos: st.nose,
+    parkedHeading,
+    isWidebodyCapable: WIDEBODY_STANDS.has(st.ref),
+    isRemote: st.isRemote,
+    isIntl: st.isIntl,
     wallAnchor,
   });
 }
-
-const hdgSouth = runwayHeadingDeg(RUNWAYS[1], 'south');
-const hdgNorth = runwayHeadingDeg(RUNWAYS[1], 'north');
-const hdgWest = (hdgSouth + 90) % 360;
-const hdgEast = (hdgNorth + 90) % 360;
-
-// T2 North Pier — North side (nose south into North Pier -> push back north onto M2)
-[-795, -735, -675, -615].forEach((x, i) => {
-  registerGate({
-    id: `20${i + 1}`,
-    terminal: 'T2',
-    x,
-    y: 162,
-    parkedHeading: hdgSouth,
-    isWidebodyCapable: i % 2 === 0,
-    attachRef: { x, y: 278 },
-    attachPrefix: /^M2$/,
-    wallRing: t2Ring,
-  });
-});
-
-// T2 North Pier — South side (nose north into North Pier -> push back south onto M3)
-[-770, -710, -650, -595].forEach((x, i) => {
-  registerGate({
-    id: `20${i + 5}`,
-    terminal: 'T2',
-    x,
-    y: 22,
-    parkedHeading: hdgNorth,
-    isWidebodyCapable: i % 2 === 0,
-    attachRef: { x, y: -92 },
-    attachPrefix: /^M3$/,
-    wallRing: t2Ring,
-  });
-});
-
-// T2 Central Concourse — East face (nose west into Central Wall -> push back east onto L16/M3/M4)
-[-105, -170, -235, -300].forEach((y, i) => {
-  registerGate({
-    id: `21${i + 1}`,
-    terminal: 'T2',
-    x: -835,
-    y,
-    parkedHeading: hdgWest,
-    isWidebodyCapable: i === 1 || i === 2,
-    attachRef: { x: -705, y },
-    wallRing: t2Ring,
-  });
-});
-
-// T2 South Pier — North side (nose south into South Pier -> push back north onto M4)
-[-770, -710, -650, -595].forEach((x, i) => {
-  registerGate({
-    id: `22${i + 1}`,
-    terminal: 'T2',
-    x,
-    y: -368,
-    parkedHeading: hdgSouth,
-    isWidebodyCapable: i % 2 === 0,
-    attachRef: { x, y: -252 },
-    attachPrefix: /^M4$/,
-    wallRing: t2Ring,
-  });
-});
-
-// T2 South Pier — South side (nose north into South Pier -> push back south onto M5)
-[-770, -710, -650, -595].forEach((x, i) => {
-  registerGate({
-    id: `22${i + 5}`,
-    terminal: 'T2',
-    x,
-    y: -522,
-    parkedHeading: hdgNorth,
-    isWidebodyCapable: i % 2 === 0,
-    attachRef: { x, y: -632 },
-    attachPrefix: /^M5$/,
-    wallRing: t2Ring,
-  });
-});
-
-// T2 South Remote Stands (along M6)
-[-700, -615].forEach((x, i) => {
-  registerGate({
-    id: `50${i + 1}`,
-    terminal: 'T2',
-    x,
-    y: -852,
-    parkedHeading: hdgNorth,
-    isWidebodyCapable: true,
-    isRemote: true,
-    attachRef: { x, y: -790 },
-    attachPrefix: /^M6$/,
-  });
-});
-
-// T1 West Wall Contact Stands (nose east into T1 -> push back west onto L01)
-[-75, -135, -195, -260, -325, -390].forEach((y, i) => {
-  registerGate({
-    id: `10${i + 1}`,
-    terminal: 'T1',
-    x: 622,
-    y,
-    parkedHeading: hdgEast,
-    isWidebodyCapable: i === 2 || i === 3,
-    attachRef: { x: 550, y },
-    attachPrefix: /^L01$/,
-    wallRing: t1Ring,
-  });
-});
-
-// East FBO Stands near 虹桥公务机楼 (nose east -> push back west onto L01)
-[-975, -1040, -1105].forEach((y, i) => {
-  registerGate({
-    id: `FBO${i + 1}`,
-    terminal: 'FBO',
-    x: 668,
-    y,
-    parkedHeading: hdgEast,
-    isWidebodyCapable: false,
-    isRemote: true,
-    attachRef: { x: 590, y },
-    attachPrefix: /^L01$/,
-  });
-});
 
 // Discover closest real OSM runway nodes for 36L / 18R takeoff lineup and 36R / 18L rapid exits
 function findClosestRunwayNode(rwyIdx: number, target: Point2D): string {

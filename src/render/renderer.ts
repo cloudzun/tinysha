@@ -647,33 +647,37 @@ export class HongqiaoRenderer {
 
       // Nosewheel lead-in yellow centerline + multi-aircraft T-stop bars (-Y is nose forward)
       ctx.strokeStyle = palette.isDark ? '#F59E0B' : '#FEF08A';
-      ctx.lineWidth = 1.8;
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.moveTo(0, 24);
-      ctx.lineTo(0, -20);
-      ctx.moveTo(-7, -20);
-      ctx.lineTo(7, -20);
-      ctx.moveTo(-4, -15);
-      ctx.lineTo(4, -15);
+      ctx.moveTo(0, 22);
+      ctx.lineTo(0, -19);
+      ctx.moveTo(-6, -19);
+      ctx.lineTo(6, -19);
+      ctx.moveTo(-3.5, -14);
+      ctx.lineTo(3.5, -14);
       ctx.stroke();
 
       // SafeDock VDGS indicator unit ahead of nosewheel stop bar
       if (this.camera.zoom >= 0.48) {
         ctx.fillStyle = '#0F172A';
-        ctx.fillRect(-3.6, -27.5, 7.2, 3.2);
+        ctx.fillRect(-3.4, -26, 6.8, 3.0);
         ctx.fillStyle = isOccupied ? '#10B981' : '#F59E0B';
-        ctx.fillRect(-2.4, -26.6, 4.8, 1.4);
+        ctx.fillRect(-2.2, -25.2, 4.4, 1.3);
       }
 
-      // Crisp apron stand number placard
-      if (this.camera.zoom >= 0.42) {
+      // Crisp upright apron stand number placard (e.g. 233, 120, 511)
+      if (this.camera.zoom >= 0.44) {
+        ctx.save();
+        ctx.translate(0, 27.8);
+        ctx.rotate(-rad);
         ctx.fillStyle = palette.isDark ? 'rgba(15, 23, 42, 0.85)' : 'rgba(15, 23, 42, 0.72)';
-        ctx.fillRect(-10, 25, 20, 9.5);
+        ctx.fillRect(-8.5, -4.2, 17, 8.4);
         ctx.fillStyle = '#FACC15';
-        ctx.font = 'bold 7.5px monospace';
+        ctx.font = 'bold 6.8px monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(g.id, 0, 29.8);
+        ctx.fillText(g.id, 0, 0);
+        ctx.restore();
       }
 
       ctx.restore();
@@ -1525,13 +1529,14 @@ export class HongqiaoRenderer {
       const leftX = -Math.cos(rad);
       const leftY = Math.sin(rad);
 
-      // Permanent retracted standby bridge resting 15m out from OSM terminal wall toward stand
+      // Permanent retracted standby bridge resting outside OSM terminal wall toward stand
       const dirX = g.x - g.wallAnchor.x;
       const dirY = g.y - g.wallAnchor.y;
       const dirLen = Math.hypot(dirX, dirY) || 1;
+      const retLen = Math.min(15, dirLen * 0.35);
       const retractedTarget = {
-        x: g.wallAnchor.x + (dirX / dirLen) * 16,
-        y: g.wallAnchor.y + (dirY / dirLen) * 16,
+        x: g.wallAnchor.x + (dirX / dirLen) * retLen,
+        y: g.wallAnchor.y + (dirY / dirLen) * retLen,
       };
 
       if (ac && ac.hasJetbridge && ac.jetbridgeExtend > 0.02) {
@@ -1545,11 +1550,17 @@ export class HongqiaoRenderer {
         const ext = 0.25 + 0.75 * ac.jetbridgeExtend;
         this.drawBridgeSpan(ctx, g.wallAnchor, l1Door, ext, palette.isDark);
 
-        // Dual jetbridge (L2 door) for widebody aircraft
+        // Dual jetbridge (L2 door) for widebody aircraft, tangent along terminal wall
         if (spec.isWidebody) {
+          let tanX = -dirY / dirLen;
+          let tanY = dirX / dirLen;
+          if (tanX * leftX + tanY * leftY < 0) {
+            tanX = -tanX;
+            tanY = -tanY;
+          }
           const anchor2: Point2D = {
-            x: g.wallAnchor.x + leftX * 7,
-            y: g.wallAnchor.y + leftY * 7,
+            x: g.wallAnchor.x + tanX * 5.5,
+            y: g.wallAnchor.y + tanY * 5.5,
           };
           const l2Door: Point2D = {
             x: ac.x + fwdX * (halfLen * 0.24) + leftX * doorLat,
@@ -1559,6 +1570,29 @@ export class HongqiaoRenderer {
         }
       } else {
         this.drawBridgeSpan(ctx, g.wallAnchor, retractedTarget, 1, palette.isDark);
+      }
+
+      // Official AVINEX boarding gate badge inside terminal roof edge (green=domestic/T2, blue=T1 intl)
+      if (this.camera.zoom >= 0.48 && g.boardGate) {
+        const badgeX = g.wallAnchor.x - (dirX / dirLen) * 5.2;
+        const badgeY = g.wallAnchor.y - (dirY / dirLen) * 5.2;
+        const radius = g.boardGate.length > 2 ? 5.6 : 4.8;
+        ctx.save();
+        ctx.translate(badgeX, badgeY);
+        ctx.scale(1, -1);
+        ctx.fillStyle = g.isIntl ? '#1D4ED8' : '#15803D';
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.arc(0, 0, radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `bold ${g.boardGate.length > 2 ? 4.6 : 5.2}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(g.boardGate, 0, 0.2);
+        ctx.restore();
       }
     }
 
