@@ -82,6 +82,26 @@ export const OSM_TAXIWAYS: OsmTaxiwaySegment[] = (osmHub.taxiways ?? []).map((tw
   points: tw.points.map(([lat, lon]) => latLonToWorld(lat, lon)),
 }));
 
+export interface OsmRunwaySegment {
+  id: string;
+  ref: string;
+  northEnd: Point2D;
+  southEnd: Point2D;
+}
+
+export const OSM_RUNWAYS: OsmRunwaySegment[] = (osmHub.runways ?? [])
+  .filter((rw) => rw.points.length >= 2)
+  .map((rw) => {
+    const a = latLonToWorld(rw.points[0][0], rw.points[0][1]);
+    const b = latLonToWorld(rw.points[rw.points.length - 1][0], rw.points[rw.points.length - 1][1]);
+    return {
+      id: rw.id,
+      ref: rw.ref ?? '',
+      northEnd: a.y >= b.y ? a : b,
+      southEnd: a.y >= b.y ? b : a,
+    };
+  });
+
 export interface BusHubSpec {
   id: 'EAST_HUB' | 'WEST_HUB' | 'T1_STOP';
   name: string;
@@ -134,13 +154,16 @@ export interface RunwaySpec {
   lengthLabel: string;
 }
 
+const osmRwy18L = OSM_RUNWAYS.find((r) => r.ref.includes('18L') || r.ref.includes('36R'));
+const osmRwy18R = OSM_RUNWAYS.find((r) => r.ref.includes('18R') || r.ref.includes('36L'));
+
 export const RUNWAYS: RunwaySpec[] = [
   {
     id: '18L/36R',
     northId: '18L',
     southId: '36R',
-    northEnd: { x: 19, y: 1445 },
-    southEnd: { x: 171, y: -1756 },
+    northEnd: osmRwy18L?.northEnd ?? { x: 139.5, y: 1675.6 },
+    southEnd: osmRwy18L?.southEnd ?? { x: 297.0, y: -1709.2 },
     width: 45,
     surface: 'asphalt',
     displacedNorth: 100,
@@ -151,15 +174,77 @@ export const RUNWAYS: RunwaySpec[] = [
     id: '18R/36L',
     northId: '18R',
     southId: '36L',
-    northEnd: { x: -333, y: 1245 },
-    southEnd: { x: -219, y: -1467 },
+    northEnd: osmRwy18R?.northEnd ?? { x: -226.3, y: 1659.0 },
+    southEnd: osmRwy18R?.southEnd ?? { x: -72.0, y: -1619.5 },
     width: 60,
     surface: 'concrete',
-    displacedNorth: 300,
-    displacedSouth: 300,
+    displacedNorth: 120,
+    displacedSouth: 120,
     lengthLabel: '3300m × 60m',
   },
 ];
+
+/** Exact compass heading (deg, 0=N, 90=E) along a runway facing 'north' (36R/36L) or 'south' (18L/18R). */
+export function runwayHeadingDeg(rwy: RunwaySpec, dir: 'north' | 'south'): number {
+  const dx = dir === 'north' ? rwy.northEnd.x - rwy.southEnd.x : rwy.southEnd.x - rwy.northEnd.x;
+  const dy = dir === 'north' ? rwy.northEnd.y - rwy.southEnd.y : rwy.southEnd.y - rwy.northEnd.y;
+  return ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360;
+}
+
+/** Point on the true (unclamped extended) runway centerline at world y. */
+export function runwayCenterAtY(rwy: RunwaySpec, y: number): Point2D {
+  const dy = rwy.northEnd.y - rwy.southEnd.y;
+  const t = Math.abs(dy) > 1e-6 ? (y - rwy.southEnd.y) / dy : 0;
+  return {
+    x: rwy.southEnd.x + (rwy.northEnd.x - rwy.southEnd.x) * t,
+    y,
+  };
+}
+
+/** Point distMeters inward from 'north' or 'south' threshold end (negative extends past the end). */
+export function runwayPointFromEnd(
+  rwy: RunwaySpec,
+  end: 'north' | 'south',
+  distMeters: number,
+): Point2D {
+  const from = end === 'north' ? rwy.northEnd : rwy.southEnd;
+  const to = end === 'north' ? rwy.southEnd : rwy.northEnd;
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const len = Math.hypot(dx, dy) || 1;
+  return {
+    x: from.x + (dx / len) * distMeters,
+    y: from.y + (dy / len) * distMeters,
+  };
+}
+
+/** Project a world coordinate onto a runway's true centerline axis. */
+export function projectOntoRunway(
+  rwy: RunwaySpec,
+  p: Point2D,
+): { sFromNorth: number; sFromSouth: number; lateral: number; length: number; closest: Point2D } {
+  const vx = rwy.southEnd.x - rwy.northEnd.x;
+  const vy = rwy.southEnd.y - rwy.northEnd.y;
+  const length = Math.hypot(vx, vy) || 1;
+  const ux = vx / length;
+  const uy = vy / length;
+  const dx = p.x - rwy.northEnd.x;
+  const dy = p.y - rwy.northEnd.y;
+  const sFromNorth = dx * ux + dy * uy;
+  const sFromSouth = length - sFromNorth;
+  // Signed lateral offset perpendicular to north->south axis
+  const lateral = dx * -uy + dy * ux;
+  return {
+    sFromNorth,
+    sFromSouth,
+    lateral,
+    length,
+    closest: {
+      x: rwy.northEnd.x + ux * sFromNorth,
+      y: rwy.northEnd.y + uy * sFromNorth,
+    },
+  };
+}
 
 export interface ApronPolygon {
   id: string;
@@ -564,7 +649,7 @@ export const EASTER_EGGS: EasterEggLandmark[] = [
     subtitle: '虹桥经典拍机点 · Runway Spotters',
     description:
       '东跑道（18L/36R）南端外侧的传奇拍机点！每当航班五边低空掠过准备接地时，地面上的摄影师们都会举起长焦镜头疯狂连拍（注意看镜头闪光）。',
-    pos: { x: 255, y: -1875 },
+    pos: { x: 325, y: -1830 },
     radius: 55,
   },
   {
@@ -615,8 +700,8 @@ export interface CameraPreset {
 
 export const CAMERA_PRESETS: CameraPreset[] = [
   { id: 'overview', label: '全景', x: -450, y: -150, zoom: 0.34 },
-  { id: 't2', label: 'T2', x: -800, y: -180, zoom: 0.72 },
-  { id: 'runways', label: '双跑道', x: -80, y: -120, zoom: 0.45 },
+  { id: 't2', label: 'T2', x: -780, y: -180, zoom: 0.72 },
+  { id: 'runways', label: '双跑道', x: 35, y: -20, zoom: 0.45 },
   { id: 't1', label: 'T1', x: 750, y: -230, zoom: 0.78 },
   { id: 'hsr', label: '虹桥站', x: -1690, y: -220, zoom: 0.65 },
   { id: 'hub', label: '综合枢纽', x: -1450, y: -210, zoom: 0.56 },

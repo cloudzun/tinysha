@@ -1,8 +1,9 @@
+import { AIRCRAFT_SPECS } from '../data/airlines';
 import type { MetarData, RunwayFlow } from '../data/metar';
 import { resolveHsrLivery } from '../data/hsrTrains';
 import type { AircraftState } from '../data/provider';
 import type { SmokeParticle } from '../sim/flightSim';
-import { GATES, TAXI_SEGMENTS } from '../sim/taxiGraph';
+import { GATES, HOLD_SHORT_BARS, TAXI_SEGMENTS } from '../sim/taxiGraph';
 import type {
   HongqiaoTransitSimulator,
   HsrTrain,
@@ -337,7 +338,7 @@ export class HongqiaoRenderer {
     }
 
     // 3. Aprons & Taxiways
-    this.drawApronsAndTaxiways(ctx, palette);
+    this.drawApronsAndTaxiways(ctx, palette, timeSec, aircraft);
 
     // 4. Runways & approach lighting
     this.drawRunways(ctx, palette, opts.runwayFlow, timeSec);
@@ -555,7 +556,12 @@ export class HongqiaoRenderer {
     ctx.restore();
   }
 
-  private drawApronsAndTaxiways(ctx: CanvasRenderingContext2D, palette: WorldPalette): void {
+  private drawApronsAndTaxiways(
+    ctx: CanvasRenderingContext2D,
+    palette: WorldPalette,
+    timeSec: number,
+    aircraft: AircraftState[],
+  ): void {
     // 1. Apron slabs (base + exact OSM aprons)
     for (const apron of APRONS) {
       ctx.fillStyle = palette.apronBg;
@@ -615,16 +621,113 @@ export class HongqiaoRenderer {
     }
     ctx.stroke();
 
-    ctx.strokeStyle = palette.isDark ? '#F59E0B' : '#FEF08A';
-    ctx.lineWidth = 1.8;
+    const occupiedGateIds = new Set(
+      aircraft.filter((a) => a.phase === 'PARKED').map((a) => a.gateId),
+    );
     for (const g of GATES) {
-      const dir = g.parkedHeading === 270 ? -1 : 1;
+      const rad = (g.parkedHeading * Math.PI) / 180;
+      const isOccupied = occupiedGateIds.has(g.id);
+      const halfBoxW = g.isWidebodyCapable ? 21 : 17;
+
+      ctx.save();
+      ctx.translate(g.x, g.y);
+      ctx.scale(1, -1);
+      ctx.rotate(rad);
+
+      // Stand Equipment Restraint Area (ERA) safety box at close/medium zoom
+      if (this.camera.zoom >= 0.45) {
+        ctx.strokeStyle = palette.isDark
+          ? 'rgba(248, 113, 113, 0.42)'
+          : 'rgba(220, 38, 38, 0.45)';
+        ctx.lineWidth = 1.0;
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(-halfBoxW, -23, halfBoxW * 2, 47);
+        ctx.setLineDash([]);
+      }
+
+      // Nosewheel lead-in yellow centerline + multi-aircraft T-stop bars (-Y is nose forward)
+      ctx.strokeStyle = palette.isDark ? '#F59E0B' : '#FEF08A';
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.moveTo(g.x - dir * 16, g.y);
-      ctx.lineTo(g.x + dir * 18, g.y);
-      ctx.moveTo(g.x + dir * 18, g.y - 9);
-      ctx.lineTo(g.x + dir * 18, g.y + 9);
+      ctx.moveTo(0, 24);
+      ctx.lineTo(0, -20);
+      ctx.moveTo(-7, -20);
+      ctx.lineTo(7, -20);
+      ctx.moveTo(-4, -15);
+      ctx.lineTo(4, -15);
       ctx.stroke();
+
+      // SafeDock VDGS indicator unit ahead of nosewheel stop bar
+      if (this.camera.zoom >= 0.48) {
+        ctx.fillStyle = '#0F172A';
+        ctx.fillRect(-3.6, -27.5, 7.2, 3.2);
+        ctx.fillStyle = isOccupied ? '#10B981' : '#F59E0B';
+        ctx.fillRect(-2.4, -26.6, 4.8, 1.4);
+      }
+
+      // Crisp apron stand number placard
+      if (this.camera.zoom >= 0.42) {
+        ctx.fillStyle = palette.isDark ? 'rgba(15, 23, 42, 0.85)' : 'rgba(15, 23, 42, 0.72)';
+        ctx.fillRect(-10, 25, 20, 9.5);
+        ctx.fillStyle = '#FACC15';
+        ctx.font = 'bold 7.5px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(g.id, 0, 29.8);
+      }
+
+      ctx.restore();
+    }
+
+    // 3b. ICAO Pattern A Hold-Short Bars + Alternating Amber Runway Guard ("Wig-Wag") Lights
+    const wigPhase = Math.floor(timeSec * 2) % 2;
+    for (const bar of HOLD_SHORT_BARS) {
+      const barRad = (bar.headingDeg * Math.PI) / 180;
+      const halfW = bar.width * 0.5;
+      ctx.save();
+      ctx.translate(bar.x, bar.y);
+      ctx.scale(1, -1);
+      ctx.rotate(barRad);
+
+      // Two solid yellow bars on holding (taxiway, +Y) side
+      ctx.strokeStyle = palette.isDark ? '#F59E0B' : '#FACC15';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-halfW, 1.8);
+      ctx.lineTo(halfW, 1.8);
+      ctx.moveTo(-halfW, 3.8);
+      ctx.lineTo(halfW, 3.8);
+      ctx.stroke();
+
+      // Two dashed yellow bars on runway (-Y) side
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(-halfW, -0.4);
+      ctx.lineTo(halfW, -0.4);
+      ctx.moveTo(-halfW, -2.4);
+      ctx.lineTo(halfW, -2.4);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Alternating amber runway guard lights on both edges of hold bar
+      if (this.camera.zoom >= 0.35) {
+        for (const sideIdx of [0, 1]) {
+          const lx = sideIdx === 0 ? -halfW - 2.6 : halfW + 2.6;
+          const isLit = sideIdx === wigPhase;
+          ctx.fillStyle = '#1E293B';
+          ctx.fillRect(lx - 1.8, -1.8, 3.6, 3.6);
+          ctx.fillStyle = isLit
+            ? '#FBBF24'
+            : palette.isDark
+              ? 'rgba(120, 53, 15, 0.55)'
+              : 'rgba(180, 83, 9, 0.35)';
+          ctx.beginPath();
+          ctx.arc(lx, 0, isLit ? 2.1 : 1.3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      ctx.restore();
     }
 
     // 4. Crisp taxiway ref labels at medium/close zoom
@@ -681,26 +784,87 @@ export class HongqiaoRenderer {
       ctx.lineWidth = 2.2;
       ctx.setLineDash([34, 24]);
       ctx.beginPath();
-      ctx.moveTo(0, -len / 2 + 120);
-      ctx.lineTo(0, len / 2 - 120);
+      ctx.moveTo(0, -len / 2 + rwy.displacedSouth + 125);
+      ctx.lineTo(0, len / 2 - rwy.displacedNorth - 125);
       ctx.stroke();
       ctx.setLineDash([]);
 
-      ctx.fillStyle = palette.runwayMarking;
-      const stripes = 8;
+      // ICAO Threshold Piano Keys, Displaced Chevrons, 3-2-1 TDZ & Aiming Points
+      // In unflipped local runway coords: y=-len/2 is South end, y=+len/2 is North end
+      const thrSouthY = -len / 2 + rwy.displacedSouth;
+      const thrNorthY = len / 2 - rwy.displacedNorth;
+      const stripes = rwy.width >= 55 ? 10 : 8;
       const stripeW = (rwy.width - 10) / (stripes * 1.8);
-      for (const endSign of [-1, 1]) {
-        const baseY = endSign === -1 ? -len / 2 + 20 : len / 2 - 58;
-        for (let s = 0; s < stripes; s++) {
-          const sx = -rwy.width / 2 + 6 + s * stripeW * 1.8;
-          ctx.fillRect(sx, baseY, stripeW, 38);
+
+      // Displaced-threshold chevrons (pointing toward threshold bar)
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.lineWidth = 1.8;
+      for (const endCfg of [
+        { dir: 1, startY: -len / 2 + 12, endY: thrSouthY - 8 },
+        { dir: -1, startY: len / 2 - 12, endY: thrNorthY + 8 },
+      ]) {
+        const span = Math.abs(endCfg.endY - endCfg.startY);
+        if (span < 35) continue;
+        ctx.beginPath();
+        for (let s = 20; s < span - 12; s += 34) {
+          const cy = endCfg.startY + endCfg.dir * s;
+          ctx.moveTo(-7, cy - endCfg.dir * 8);
+          ctx.lineTo(0, cy);
+          ctx.lineTo(7, cy - endCfg.dir * 8);
         }
+        ctx.stroke();
       }
 
-      if (rwy.displacedNorth > 150) {
-        ctx.fillStyle = 'rgba(255,255,255,0.6)';
-        for (const offset of [-len / 2 + 95, -len / 2 + 185, len / 2 - 95, len / 2 - 185]) {
-          ctx.fillRect(-2, offset - 12, 4, 24);
+      // Threshold bar + Piano Keys + Aiming Point + 3-2-1 TDZ pairs at both ends
+      ctx.fillStyle = palette.runwayMarking;
+      for (const endCfg of [
+        { dir: 1, thrY: thrSouthY },
+        { dir: -1, thrY: thrNorthY },
+      ]) {
+        const { dir, thrY } = endCfg;
+        ctx.fillRect(-rwy.width / 2 + 2, dir === 1 ? thrY - 2 : thrY - 1, rwy.width - 4, 3);
+        const keyBase = dir === 1 ? thrY + 6 : thrY - 44;
+        for (let s = 0; s < stripes; s++) {
+          const sx = -rwy.width / 2 + 6 + s * stripeW * 1.8;
+          ctx.fillRect(sx, keyBase, stripeW, 38);
+        }
+
+        // TDZ Bar Pairs at 150m (3 bars), 450m (2 bars), 600m (1 bar)
+        for (const tdz of [
+          { d: 150, count: 3 },
+          { d: 450, count: 2 },
+          { d: 600, count: 1 },
+        ]) {
+          const ty = thrY + dir * tdz.d - 11;
+          for (const side of [-1, 1]) {
+            for (let b = 0; b < tdz.count; b++) {
+              const bx = side * (6.5 + b * 3.6) - 1.1;
+              ctx.fillRect(bx, ty, 2.2, 22);
+            }
+          }
+        }
+
+        // ICAO Aiming Point wide white blocks at 300m past threshold
+        const aimY = thrY + dir * 300 - 22;
+        ctx.fillRect(-14, aimY, 6, 44);
+        ctx.fillRect(8, aimY, 6, 44);
+      }
+
+      // 4-light PAPI units (2 White outboard, 2 Red inboard = on 3.0° glidepath) on active landing runway
+      if (rwy.id === '18L/36R') {
+        const isNorthFlow = flow === 'NORTH_36';
+        const papiY = isNorthFlow ? thrSouthY + 300 : thrNorthY - 300;
+        const innerX = isNorthFlow ? -rwy.width / 2 - 11 : rwy.width / 2 + 11;
+        const stepX = isNorthFlow ? -5.5 : 5.5;
+        for (let idx = 0; idx < 4; idx++) {
+          const lx = innerX + idx * stepX;
+          const isRed = idx < 2;
+          ctx.fillStyle = '#0F172A';
+          ctx.fillRect(lx - 2.3, papiY - 2.3, 4.6, 4.6);
+          ctx.fillStyle = isRed ? '#EF4444' : '#FFFFFF';
+          ctx.beginPath();
+          ctx.arc(lx, papiY, 1.8, 0, Math.PI * 2);
+          ctx.fill();
         }
       }
 
@@ -724,13 +888,14 @@ export class HongqiaoRenderer {
         }
       }
 
+      // Runway designators rotated upright in camera view (remember scale(1,-1) mirrors local Y!)
       ctx.save();
       ctx.scale(1, -1);
       ctx.fillStyle = palette.runwayMarking;
       ctx.font = 'bold 20px monospace';
       ctx.textAlign = 'center';
-      ctx.fillText(rwy.northId, 0, -len / 2 + 88);
-      ctx.fillText(rwy.southId, 0, len / 2 - 74);
+      ctx.fillText(rwy.northId, 0, -(thrNorthY - 76));
+      ctx.fillText(rwy.southId, 0, -(thrSouthY + 76));
       ctx.restore();
 
       ctx.restore();
@@ -1284,6 +1449,61 @@ export class HongqiaoRenderer {
     }
   }
 
+  private drawBridgeSpan(
+    ctx: CanvasRenderingContext2D,
+    anchor: Point2D,
+    target: Point2D,
+    extendRatio: number,
+    isDark: boolean,
+  ): void {
+    const dx = target.x - anchor.x;
+    const dy = target.y - anchor.y;
+    const tipX = anchor.x + dx * extendRatio;
+    const tipY = anchor.y + dy * extendRatio;
+
+    // Steel structural casing
+    ctx.strokeStyle = isDark ? '#64748B' : '#334155';
+    ctx.lineWidth = 4.8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(anchor.x, anchor.y);
+    ctx.lineTo(tipX, tipY);
+    ctx.stroke();
+
+    // Inner glazed walkway roof highlight
+    ctx.strokeStyle = isDark ? '#CBD5E1' : '#94A3B8';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(anchor.x, anchor.y);
+    ctx.lineTo(tipX, tipY);
+    ctx.stroke();
+
+    // Articulated bogie wheel carriage at ~72% of active span
+    const bogieRatio = Math.max(0.28, extendRatio * 0.72);
+    const bx = anchor.x + dx * bogieRatio;
+    const by = anchor.y + dy * bogieRatio;
+    const len = Math.hypot(dx, dy) || 1;
+    const perpX = (-dy / len) * 3.4;
+    const perpY = (dx / len) * 3.4;
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(bx - perpX, by - perpY);
+    ctx.lineTo(bx + perpX, by + perpY);
+    ctx.stroke();
+
+    // Wall rotunda hub + accordion cab seal at tip
+    ctx.fillStyle = isDark ? '#94A3B8' : '#475569';
+    ctx.beginPath();
+    ctx.arc(anchor.x, anchor.y, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#1E293B';
+    ctx.beginPath();
+    ctx.arc(tipX, tipY, 2.9, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   private drawJetbridgesAndParticles(
     ctx: CanvasRenderingContext2D,
     aircraft: AircraftState[],
@@ -1291,28 +1511,55 @@ export class HongqiaoRenderer {
     transit: HongqiaoTransitSimulator,
     palette: WorldPalette,
   ): void {
+    const parkedByGate = new Map<string, AircraftState>();
     for (const ac of aircraft) {
-      if (ac.phase !== 'PARKED' || !ac.hasJetbridge || ac.jetbridgeExtend <= 0.02) continue;
-      const isT2 = ac.terminal === 'T2';
-      const wallX = ac.x + (isT2 ? -42 : 42);
-      const doorX = ac.x + (isT2 ? -8 : 8);
-      const tipX = wallX + (doorX - wallX) * ac.jetbridgeExtend;
-      const wallY = ac.y + 10;
-      const tipY = ac.y + 10 - 6 * ac.jetbridgeExtend;
+      if (ac.phase === 'PARKED') parkedByGate.set(ac.gateId, ac);
+    }
 
-      ctx.strokeStyle = palette.isDark ? '#94A3B8' : '#475569';
-      ctx.lineWidth = 5.5;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(wallX, wallY);
-      ctx.lineTo(tipX, tipY);
-      ctx.stroke();
+    for (const g of GATES) {
+      if (g.isRemote || !g.wallAnchor) continue;
+      const ac = parkedByGate.get(g.id);
+      const rad = (g.parkedHeading * Math.PI) / 180;
+      const fwdX = Math.sin(rad);
+      const fwdY = Math.cos(rad);
+      const leftX = -Math.cos(rad);
+      const leftY = Math.sin(rad);
 
-      ctx.fillStyle = palette.isDark ? '#CBD5E1' : '#334155';
-      ctx.beginPath();
-      ctx.arc(wallX, wallY, 3.8, 0, Math.PI * 2);
-      ctx.arc(tipX, tipY, 3.2, 0, Math.PI * 2);
-      ctx.fill();
+      // Permanent retracted standby bridge resting 15m out from OSM terminal wall toward stand
+      const dirX = g.x - g.wallAnchor.x;
+      const dirY = g.y - g.wallAnchor.y;
+      const dirLen = Math.hypot(dirX, dirY) || 1;
+      const retractedTarget = {
+        x: g.wallAnchor.x + (dirX / dirLen) * 16,
+        y: g.wallAnchor.y + (dirY / dirLen) * 16,
+      };
+
+      if (ac && ac.hasJetbridge && ac.jetbridgeExtend > 0.02) {
+        const spec = AIRCRAFT_SPECS[ac.model];
+        const halfLen = spec.lengthM * 0.52;
+        const doorLat = (spec.isWidebody ? 3.2 : 2.15) + 0.9;
+        const l1Door: Point2D = {
+          x: ac.x + fwdX * (halfLen * 0.68) + leftX * doorLat,
+          y: ac.y + fwdY * (halfLen * 0.68) + leftY * doorLat,
+        };
+        const ext = 0.25 + 0.75 * ac.jetbridgeExtend;
+        this.drawBridgeSpan(ctx, g.wallAnchor, l1Door, ext, palette.isDark);
+
+        // Dual jetbridge (L2 door) for widebody aircraft
+        if (spec.isWidebody) {
+          const anchor2: Point2D = {
+            x: g.wallAnchor.x + leftX * 7,
+            y: g.wallAnchor.y + leftY * 7,
+          };
+          const l2Door: Point2D = {
+            x: ac.x + fwdX * (halfLen * 0.24) + leftX * doorLat,
+            y: ac.y + fwdY * (halfLen * 0.24) + leftY * doorLat,
+          };
+          this.drawBridgeSpan(ctx, anchor2, l2Door, ext, palette.isDark);
+        }
+      } else {
+        this.drawBridgeSpan(ctx, g.wallAnchor, retractedTarget, 1, palette.isDark);
+      }
     }
 
     for (const gv of transit.groundVehicles) {

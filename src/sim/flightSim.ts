@@ -17,8 +17,23 @@ import {
   type VariFlightLocation,
   type VariFlightRecord,
 } from '../data/variflight';
-import { latLonToWorld, RUNWAYS } from '../world/hongqiaoMap';
-import { findTaxiPath, GATES, TAXI_NODES, type GateSpec, type TaxiNode } from './taxiGraph';
+import {
+  latLonToWorld,
+  projectOntoRunway,
+  RUNWAYS,
+  runwayCenterAtY,
+  runwayHeadingDeg,
+  runwayPointFromEnd,
+} from '../world/hongqiaoMap';
+import {
+  findTaxiPath,
+  GATES,
+  RUNWAY_EXIT_NODE_IDS,
+  TAKEOFF_LINEUP_NODES,
+  TAXI_NODES,
+  type GateSpec,
+  type TaxiNode,
+} from './taxiGraph';
 
 export interface DispatchLogEntry {
   id: string;
@@ -46,6 +61,9 @@ interface InternalAircraft extends AircraftState {
   parkedDurationSec: number;
   elapsedParkedSec: number;
   pushbackTarget?: TaxiNode;
+  pushbackNextHeading?: number;
+  assignedExitId?: string;
+  lastWaypoint?: { x: number; y: number };
   hasEmittedTouchdown: boolean;
   taxiWaitSec?: number;
   deadlockBypassSec?: number;
@@ -345,7 +363,8 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
       if (!seededTakeoff && diffMin >= -4 && diffMin <= 1.5) {
         const lineupNode = TAXI_NODES.get(tk.lineupId)!;
         const ac = this.buildAircraftFromVariFlight(sid, rec, gate, 'TAKEOFF');
-        ac.x = lineupNode.x;
+        const cPt = runwayCenterAtY(RUNWAYS[1], lineupNode.y);
+        ac.x = cPt.x;
         ac.y = lineupNode.y;
         ac.heading = tk.heading;
         ac.speedMs = 18;
@@ -369,6 +388,7 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
           const ac = this.buildAircraftFromVariFlight(sid, rec, gate, 'TAXI_OUT');
           ac.x = startNode.x;
           ac.y = startNode.y;
+          ac.lastWaypoint = { x: startNode.x, y: startNode.y };
           ac.heading = headingToPoint(startNode.x, startNode.y, nextNode.x, nextNode.y);
           ac.speedMs = 9.5;
           ac.speedKt = 18;
@@ -568,12 +588,10 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     nearFinal = false,
   ): InternalAircraft {
     const landSpec = this.landingRunwaySpec();
-    const startX = nearFinal
-      ? (landSpec.startApproachX + landSpec.touchdownX) * 0.45
-      : landSpec.startApproachX;
     const startY = nearFinal
-      ? (landSpec.startApproachY + landSpec.touchdownY) * 0.45
+      ? landSpec.touchdownY + (landSpec.startApproachY - landSpec.touchdownY) * 0.45
       : landSpec.startApproachY;
+    const startX = runwayCenterAtY(RUNWAYS[0], startY).x;
 
     const ac = this.buildAircraftFromVariFlight(scheduleId, rec, gate, 'APPROACH');
     const spec = AIRCRAFT_SPECS[ac.model];
@@ -682,10 +700,21 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
   }
 
   private takeoffRunwayNodes(): { lineupId: string; endId: string; heading: number; rwyLabel: string } {
+    const rwy = RUNWAYS[1];
     if (this.flow === 'NORTH_36') {
-      return { lineupId: 'R18R_-1467', endId: 'R18R_1245', heading: 357.6, rwyLabel: '36L' };
+      return {
+        lineupId: TAKEOFF_LINEUP_NODES.NORTH_36,
+        endId: TAKEOFF_LINEUP_NODES.SOUTH_18,
+        heading: runwayHeadingDeg(rwy, 'north'),
+        rwyLabel: '36L',
+      };
     }
-    return { lineupId: 'R18R_1245', endId: 'R18R_-1467', heading: 177.6, rwyLabel: '18R' };
+    return {
+      lineupId: TAKEOFF_LINEUP_NODES.SOUTH_18,
+      endId: TAKEOFF_LINEUP_NODES.NORTH_36,
+      heading: runwayHeadingDeg(rwy, 'south'),
+      rwyLabel: '18R',
+    };
   }
 
   private landingRunwaySpec(): {
@@ -699,23 +728,27 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
   } {
     const eastRwy = RUNWAYS[0];
     if (this.flow === 'NORTH_36') {
+      const td = runwayPointFromEnd(eastRwy, 'south', 360);
+      const app = runwayCenterAtY(eastRwy, -4400);
       return {
-        touchdownX: eastRwy.southEnd.x - 8,
-        touchdownY: eastRwy.southEnd.y + 320,
-        startApproachX: eastRwy.southEnd.x + 110,
-        startApproachY: -4400,
-        exitNodeIds: ['R18L_200', 'R18L_650', 'R18L_1445'],
-        heading: 357.3,
+        touchdownX: td.x,
+        touchdownY: td.y,
+        startApproachX: app.x,
+        startApproachY: app.y,
+        exitNodeIds: RUNWAY_EXIT_NODE_IDS.NORTH_36,
+        heading: runwayHeadingDeg(eastRwy, 'north'),
         rwyLabel: '36R',
       };
     }
+    const td = runwayPointFromEnd(eastRwy, 'north', 360);
+    const app = runwayCenterAtY(eastRwy, 4200);
     return {
-      touchdownX: eastRwy.northEnd.x + 8,
-      touchdownY: eastRwy.northEnd.y - 320,
-      startApproachX: eastRwy.northEnd.x - 110,
-      startApproachY: 4200,
-      exitNodeIds: ['R18L_-250', 'R18L_-780', 'R18L_-1756'],
-      heading: 177.3,
+      touchdownX: td.x,
+      touchdownY: td.y,
+      startApproachX: app.x,
+      startApproachY: app.y,
+      exitNodeIds: RUNWAY_EXIT_NODE_IDS.SOUTH_18,
+      heading: runwayHeadingDeg(eastRwy, 'south'),
       rwyLabel: '18L',
     };
   }
@@ -752,6 +785,7 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
         const ac = this.buildAircraftFromSeed(seed, gate, 'TAXI_OUT');
         ac.x = startNode.x;
         ac.y = startNode.y;
+        ac.lastWaypoint = { x: startNode.x, y: startNode.y };
         ac.heading = headingToPoint(startNode.x, startNode.y, nextNode.x, nextNode.y);
         ac.speedMs = 9.5;
         ac.speedKt = 18;
@@ -769,7 +803,8 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     if (takeoffGate) {
       const lineupNode = TAXI_NODES.get(tk.lineupId)!;
       const ac = this.buildAircraftFromSeed(takeoffSeed, takeoffGate, 'TAKEOFF');
-      ac.x = lineupNode.x;
+      const cPt = runwayCenterAtY(RUNWAYS[1], lineupNode.y);
+      ac.x = cPt.x;
       ac.y = lineupNode.y;
       ac.heading = tk.heading;
       ac.speedMs = 18;
@@ -810,12 +845,10 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     if (!gate) return null;
 
     const landSpec = this.landingRunwaySpec();
-    const startX = nearFinal
-      ? (landSpec.startApproachX + landSpec.touchdownX) * 0.45
-      : landSpec.startApproachX;
     const startY = nearFinal
-      ? (landSpec.startApproachY + landSpec.touchdownY) * 0.45
+      ? landSpec.touchdownY + (landSpec.startApproachY - landSpec.touchdownY) * 0.45
       : landSpec.startApproachY;
+    const startX = runwayCenterAtY(RUNWAYS[0], startY).x;
 
     const spec = AIRCRAFT_SPECS[seed.model];
     const dist = Math.hypot(landSpec.touchdownX - startX, landSpec.touchdownY - startY);
@@ -1044,18 +1077,9 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     }
   }
 
-  private takeoffRunwayCenterX(y: number): number {
-    const rwy = RUNWAYS[1];
-    const t = (rwy.northEnd.y - y) / (rwy.northEnd.y - rwy.southEnd.y);
-    return rwy.northEnd.x + (rwy.southEnd.x - rwy.northEnd.x) * t;
-  }
-
   private isOnTakeoffRunway(ac: InternalAircraft, halfWidthM = 46): boolean {
-    return (
-      ac.y >= -1500 &&
-      ac.y <= 1280 &&
-      Math.abs(ac.x - this.takeoffRunwayCenterX(ac.y)) < halfWidthM
-    );
+    const pr = projectOntoRunway(RUNWAYS[1], ac);
+    return pr.sFromNorth >= -15 && pr.sFromSouth >= -15 && Math.abs(pr.lateral) < halfWidthM;
   }
 
   private trafficBlockKind(self: InternalAircraft, minGapM: number): 'none' | 'hold_queue' | 'taxi' {
@@ -1093,6 +1117,23 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
         continue;
       }
 
+      // Emergency close-range merge guard so converging junctions stay >42m apart
+      if (dist < 42 && headingDot > 0.25) {
+        const oFx = Math.sin(otherRad);
+        const oFy = Math.cos(otherRad);
+        const otherForwardDot = (-dx * oFx + -dy * oFy) / dist;
+        const clearlyBehind = forwardDot > otherForwardDot + 0.05;
+        const symmetricTieLose = Math.abs(forwardDot - otherForwardDot) <= 0.05 && self.id > other.id;
+        if (forwardDot > 0.18 && (clearlyBehind || symmetricTieLose)) {
+          return otherIsRunwayQueue ? 'hold_queue' : 'taxi';
+        }
+      }
+
+      // Opposite-direction meeting on 22m wide taxiways uses starboard shoulder passing (see stepAlongTaxiQueue)
+      if (headingDot < -0.45 && !otherIsRunwayQueue && other.phase !== 'HOLD_SHORT' && other.phase !== 'LINEUP' && other.phase !== 'TAKEOFF' && other.phase !== 'LANDING_ROLL') {
+        continue;
+      }
+
       // Crossing / T-junction / head-on conflict arbitration
       if (dist > 76 || forwardDot <= 0.55) continue;
 
@@ -1122,6 +1163,27 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     return 'none';
   }
 
+  private hasPlaneDeadAhead(self: InternalAircraft, maxDistM: number): boolean {
+    const rad = (self.heading * Math.PI) / 180;
+    const fx = Math.sin(rad);
+    const fy = Math.cos(rad);
+    for (const other of this.aircraft) {
+      if (other.id === self.id) continue;
+      if (other.phase === 'APPROACH' || other.phase === 'CLIMB_OUT' || other.phase === 'PARKED') {
+        continue;
+      }
+      const dx = other.x - self.x;
+      const dy = other.y - self.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxDistM || dist < 1) continue;
+      const forwardDot = (dx * fx + dy * fy) / dist;
+      const otherRad = (other.heading * Math.PI) / 180;
+      const headingDot = fx * Math.sin(otherRad) + fy * Math.cos(otherRad);
+      if (headingDot > 0.68 && forwardDot > 0.8) return true;
+    }
+    return false;
+  }
+
   private resolveTaxiDesiredSpeed(
     ac: InternalAircraft,
     baseTaxiSpeedMs: number,
@@ -1131,6 +1193,10 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     if ((ac.deadlockBypassSec ?? 0) > 0) {
       ac.deadlockBypassSec = Math.max(0, (ac.deadlockBypassSec ?? 0) - dt);
       ac.taxiWaitSec = 0;
+      if (this.hasPlaneDeadAhead(ac, 48)) {
+        ac.isInRunwayQueue = true;
+        return 0;
+      }
       ac.isInRunwayQueue = false;
       return Math.min(baseTaxiSpeedMs * 0.85, 8);
     }
@@ -1144,11 +1210,17 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
 
     if (blockKind === 'taxi') {
       ac.isInRunwayQueue = false;
-      ac.taxiWaitSec = (ac.taxiWaitSec ?? 0) + dt;
-      if (ac.taxiWaitSec >= 6) {
-        ac.deadlockBypassSec = 3.5;
+      if (!this.hasPlaneDeadAhead(ac, 54)) {
+        ac.taxiWaitSec = (ac.taxiWaitSec ?? 0) + dt;
+        if (ac.taxiWaitSec >= 6) {
+          ac.deadlockBypassSec = 3.5;
+          ac.taxiWaitSec = 0;
+          return Math.min(baseTaxiSpeedMs * 0.85, 8);
+        }
+      } else {
+        // Following same-lane traffic ahead (treat as queue wait if stopped behind a queue)
+        ac.isInRunwayQueue = true;
         ac.taxiWaitSec = 0;
-        return Math.min(baseTaxiSpeedMs * 0.85, 8);
       }
       return 0;
     }
@@ -1160,6 +1232,13 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
 
   private promoteNextHoldShort(tkSpec: { lineupId: string }): void {
     if (this.isTakeoffRunwayOccupied('')) return;
+    if (
+      this.aircraft.some(
+        (o) => o.phase === 'TAXI_OUT' && this.isOnTakeoffRunway(o, 56),
+      )
+    ) {
+      return;
+    }
     let earliest: InternalAircraft | null = null;
     for (const ac of this.aircraft) {
       if (ac.phase !== 'HOLD_SHORT') continue;
@@ -1177,13 +1256,133 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     earliest.isInRunwayQueue = false;
     earliest.taxiWaitSec = 0;
     earliest.deadlockBypassSec = 0;
-    earliest.routeQueue = [lineupNode];
+    if (
+      earliest.routeQueue.length === 0 ||
+      earliest.routeQueue[earliest.routeQueue.length - 1].id !== lineupNode.id
+    ) {
+      earliest.routeQueue = [lineupNode];
+    }
   }
 
-  private isTakeoffRunwayOccupied(excludeId: string): boolean {
+  /**
+   * Steer taxiing aircraft smoothly along exact OSM taxiway / Stand-* segments
+   * with corner speed reduction, crisp turning rate, and straight-leg centerline damping.
+   */
+  private stepAlongTaxiQueue(
+    ac: InternalAircraft,
+    baseTaxiSpeedMs: number,
+    dt: number,
+    arriveDist = 7.5,
+  ): boolean {
+    if (ac.routeQueue.length === 0) return true;
+    const target = ac.routeQueue[0];
+    const dx = target.x - ac.x;
+    const dy = target.y - ac.y;
+    const dist = Math.hypot(dx, dy);
+    const isFinal = ac.routeQueue.length === 1;
+    const popDist = isFinal ? Math.min(4.5, arriveDist) : arriveDist;
+
+    let passedSegment = false;
+    if (ac.lastWaypoint && dist < 16) {
+      const segDx = target.x - ac.lastWaypoint.x;
+      const segDy = target.y - ac.lastWaypoint.y;
+      if (dx * segDx + dy * segDy <= 0) passedSegment = true;
+    }
+
+    if (dist < popDist || passedSegment) {
+      ac.lastWaypoint = { x: target.x, y: target.y };
+      ac.routeQueue.shift();
+      return ac.routeQueue.length === 0;
+    }
+
+    // Adjust aim point to starboard shoulder (+5.2m) when meeting an opposing taxi aircraft
+    let shoulderRightM = 0;
+    const fx = Math.sin((ac.heading * Math.PI) / 180);
+    const fy = Math.cos((ac.heading * Math.PI) / 180);
+    for (const other of this.aircraft) {
+      if (other.id === ac.id) continue;
+      if (other.phase !== 'TAXI_IN' && other.phase !== 'TAXI_OUT') continue;
+      const odx = other.x - ac.x;
+      const ody = other.y - ac.y;
+      const od = Math.hypot(odx, ody);
+      if (od > 78 || od < 0.5) continue;
+      const oRad = (other.heading * Math.PI) / 180;
+      const hDot = fx * Math.sin(oRad) + fy * Math.cos(oRad);
+      const fDot = (odx * fx + ody * fy) / od;
+      if (hDot < -0.4 && fDot > -0.35) {
+        shoulderRightM = 8.2;
+        break;
+      }
+    }
+
+    let aimX = target.x;
+    let aimY = target.y;
+    if (shoulderRightM > 0) {
+      const look = Math.min(dist, 16);
+      aimX = ac.x + (dx / Math.max(1, dist)) * look + fy * shoulderRightM;
+      aimY = ac.y + (dy / Math.max(1, dist)) * look - fx * shoulderRightM;
+    }
+
+    const targetHdg = headingToPoint(ac.x, ac.y, aimX, aimY);
+    const turnAngle = Math.abs(angleDiff(ac.heading, targetHdg));
+
+    let nextTurnAngle = 0;
+    if (dist < 32 && ac.routeQueue.length > 1) {
+      const next = ac.routeQueue[1];
+      const nextHdg = headingToPoint(target.x, target.y, next.x, next.y);
+      nextTurnAngle = Math.abs(angleDiff(targetHdg, nextHdg));
+    }
+    const peakTurn = Math.max(turnAngle, nextTurnAngle);
+    const cornerCap = peakTurn > 42 ? 5.2 : peakTurn > 18 ? 7.8 : baseTaxiSpeedMs;
+
+    const desiredSpeed = this.resolveTaxiDesiredSpeed(
+      ac,
+      Math.min(baseTaxiSpeedMs, cornerCap),
+      dist,
+      dt,
+    );
+    ac.speedMs += (desiredSpeed - ac.speedMs) * Math.min(1, dt * (desiredSpeed === 0 ? 15 : 5));
+    ac.speedKt = Math.round(ac.speedMs * 1.9438);
+    ac.heading = turnToward(ac.heading, targetHdg, 95, dt);
+    ac.x += Math.sin((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
+    ac.y += Math.cos((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
+
+    if ((turnAngle < 16 || shoulderRightM > 0) && ac.lastWaypoint && desiredSpeed > 0.5) {
+      const sx = target.x - ac.lastWaypoint.x;
+      const sy = target.y - ac.lastWaypoint.y;
+      const sl = Math.hypot(sx, sy);
+      if (sl > 4) {
+        const t = Math.max(0, Math.min(1, ((ac.x - ac.lastWaypoint.x) * sx + (ac.y - ac.lastWaypoint.y) * sy) / (sl * sl)));
+        const rightX = sy / sl;
+        const rightY = -sx / sl;
+        const qx = ac.lastWaypoint.x + sx * t + rightX * shoulderRightM;
+        const qy = ac.lastWaypoint.y + sy * t + rightY * shoulderRightM;
+        const ex = qx - ac.x;
+        const ey = qy - ac.y;
+        const eLen = Math.hypot(ex, ey);
+        if (eLen > 0.05) {
+          const blend = Math.min(1, dt * (shoulderRightM > 0 ? 9 : 5));
+          ac.x += ex * blend;
+          ac.y += ey * blend;
+        }
+      }
+    }
+    return false;
+  }
+
+  private isTakeoffRunwayOccupied(excludeId: string, forTakeoffRoll = false): boolean {
+    const rwy = RUNWAYS[1];
     for (const other of this.aircraft) {
       if (other.id === excludeId) continue;
-      if (other.phase === 'LINEUP' || other.phase === 'TAKEOFF') return true;
+      if (other.phase === 'LINEUP') return true;
+      if (other.phase === 'TAKEOFF') {
+        if (forTakeoffRoll) return true;
+        // Real ATC "Line up and wait": allow next departure to enter LINEUP once preceding takeoff is >1100m downrange
+        const pr = projectOntoRunway(rwy, other);
+        const sTraveled = this.flow === 'NORTH_36' ? pr.sFromSouth : pr.sFromNorth;
+        if (sTraveled < 950 || other.speedKt < 82) return true;
+        continue;
+      }
       if ((other.phase === 'TAXI_IN' || other.phase === 'TAXI_OUT') && this.isOnTakeoffRunway(other, 46)) {
         return true;
       }
@@ -1228,18 +1427,32 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
           const dx = landSpec.touchdownX - ac.x;
           const dy = landSpec.touchdownY - ac.y;
           const dist = Math.hypot(dx, dy);
-          const targetHdg = headingToPoint(ac.x, ac.y, landSpec.touchdownX, landSpec.touchdownY);
-          ac.heading = turnToward(ac.heading, targetHdg, 25, dt);
+          const lookY =
+            this.flow === 'NORTH_36'
+              ? Math.min(landSpec.touchdownY, ac.y + 320)
+              : Math.max(landSpec.touchdownY, ac.y - 320);
+          const aimPt = runwayCenterAtY(RUNWAYS[0], lookY);
+          const targetHdg =
+            dist < 450 ? landSpec.heading : headingToPoint(ac.x, ac.y, aimPt.x, aimPt.y);
+          ac.heading = turnToward(ac.heading, targetHdg, 35, dt);
           ac.speedMs = spec.approachSpeedMs * (dist < 400 ? 0.88 : 1);
           ac.speedKt = Math.round(ac.speedMs * 1.9438);
           ac.altitudeFt = Math.max(0, Math.round(dist * 0.22));
           ac.x += Math.sin((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
           ac.y += Math.cos((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
 
-          if (dist < 35) {
+          // Extended centerline localizer tracking
+          const clPt = runwayCenterAtY(RUNWAYS[0], ac.y);
+          ac.x += (clPt.x - ac.x) * Math.min(1, dt * 6);
+
+          const passedTd =
+            this.flow === 'NORTH_36' ? ac.y >= landSpec.touchdownY : ac.y <= landSpec.touchdownY;
+          if (dist < 28 || passedTd) {
             ac.phase = 'LANDING_ROLL';
             ac.altitudeFt = 0;
             ac.heading = landSpec.heading;
+            ac.x = runwayCenterAtY(RUNWAYS[0], ac.y).x;
+            ac.assignedExitId = undefined;
             if (!ac.hasEmittedTouchdown) {
               ac.hasEmittedTouchdown = true;
               this.emitTouchdownSmoke(ac.x, ac.y);
@@ -1250,38 +1463,63 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
         }
 
         case 'LANDING_ROLL': {
-          ac.speedMs = Math.max(14, ac.speedMs - 3.6 * dt);
+          ac.speedMs = Math.max(13, ac.speedMs - 4.0 * dt);
           ac.speedKt = Math.round(ac.speedMs * 1.9438);
+          ac.heading = landSpec.heading;
           ac.x += Math.sin((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
           ac.y += Math.cos((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
+          ac.x = runwayCenterAtY(RUNWAYS[0], ac.y).x;
 
-          const readyToExit =
-            (this.flow === 'NORTH_36' && ac.y > 160 && ac.speedMs < 24) ||
-            (this.flow === 'SOUTH_18' && ac.y < -200 && ac.speedMs < 24) ||
-            (this.flow === 'NORTH_36' && ac.y > 1250) ||
-            (this.flow === 'SOUTH_18' && ac.y < -1550);
-
-          if (readyToExit) {
-            let bestExitId = landSpec.exitNodeIds[landSpec.exitNodeIds.length - 1];
-            let bestDist = Infinity;
+          const passedMid = this.flow === 'NORTH_36' ? ac.y > -200 : ac.y < 200;
+          if (!ac.assignedExitId && (passedMid || ac.speedMs < 32)) {
+            const aheadExits: { id: string; deltaS: number; estTaxilen: number }[] = [];
             for (const eid of landSpec.exitNodeIds) {
               const en = TAXI_NODES.get(eid);
               if (!en) continue;
-              const d = Math.hypot(en.x - ac.x, en.y - ac.y);
-              if (d < bestDist) {
-                bestDist = d;
-                bestExitId = eid;
+              const deltaS = this.flow === 'NORTH_36' ? en.y - ac.y : ac.y - en.y;
+              if (deltaS < 180 || deltaS > 2500) continue;
+              const estTaxilen = Math.hypot(
+                ac.targetGate.x - en.x,
+                ac.targetGate.y - en.y,
+              );
+              aheadExits.push({ id: eid, deltaS, estTaxilen });
+            }
+            const rapidPool = aheadExits.filter((e) => e.deltaS >= 220 && e.deltaS <= 1650);
+            const pool = rapidPool.length > 0 ? rapidPool : aheadExits;
+            pool.sort((a, b) => a.deltaS * 0.45 + a.estTaxilen - (b.deltaS * 0.45 + b.estTaxilen));
+            for (const cand of pool.slice(0, 4)) {
+              if (findTaxiPath(cand.id, ac.targetGate.nodeId, true).length >= 2) {
+                ac.assignedExitId = cand.id;
+                break;
               }
             }
-            const path = findTaxiPath(bestExitId, ac.targetGate.nodeId, true);
-            ac.routeQueue = path;
+          }
+
+          const chosenExit = ac.assignedExitId ? TAXI_NODES.get(ac.assignedExitId) : undefined;
+          const reachedExit = chosenExit
+            ? this.flow === 'NORTH_36'
+              ? ac.y >= chosenExit.y - 12
+              : ac.y <= chosenExit.y + 12
+            : this.flow === 'NORTH_36'
+              ? ac.y > 1400
+              : ac.y < -1500;
+
+          if (reachedExit) {
+            const exitId =
+              chosenExit?.id ?? landSpec.exitNodeIds[landSpec.exitNodeIds.length - 1];
+            const exitNode = TAXI_NODES.get(exitId);
+            const path = findTaxiPath(exitId, ac.targetGate.nodeId, true);
+            ac.routeQueue = path.length > 1 ? path.slice(1) : path;
+            ac.lastWaypoint = exitNode ? { x: exitNode.x, y: exitNode.y } : { x: ac.x, y: ac.y };
+            ac.assignedExitId = undefined;
             ac.phase = 'TAXI_IN';
           }
           break;
         }
 
         case 'TAXI_IN': {
-          if (ac.routeQueue.length === 0) {
+          const arrived = this.stepAlongTaxiQueue(ac, spec.taxiSpeedMs, dt, 6.5);
+          if (arrived) {
             ac.phase = 'PARKED';
             ac.x = ac.targetGate.x;
             ac.y = ac.targetGate.y;
@@ -1290,6 +1528,7 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
             ac.speedKt = 0;
             ac.taxiWaitSec = 0;
             ac.deadlockBypassSec = 0;
+            ac.lastWaypoint = undefined;
             ac.hasJetbridge = !ac.targetGate.isRemote;
             ac.jetbridgeExtend = 0;
             ac.elapsedParkedSec = 0;
@@ -1300,26 +1539,7 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
               `${ac.flightNumber} 滑入 ${ac.terminal}-${ac.gateId} ${ac.hasJetbridge ? '廊桥对接' : '停机坪'}`,
               `旅客下机 · 地面勤务保障中`,
             );
-            break;
           }
-
-          const target = ac.routeQueue[0];
-          const dx = target.x - ac.x;
-          const dy = target.y - ac.y;
-          const dist = Math.hypot(dx, dy);
-
-          if (dist < 16) {
-            ac.routeQueue.shift();
-            break;
-          }
-
-          const desiredSpeed = this.resolveTaxiDesiredSpeed(ac, spec.taxiSpeedMs, dist, dt);
-          ac.speedMs += (desiredSpeed - ac.speedMs) * Math.min(1, dt * 4);
-          ac.speedKt = Math.round(ac.speedMs * 1.9438);
-          const targetHdg = headingToPoint(ac.x, ac.y, target.x, target.y);
-          ac.heading = turnToward(ac.heading, targetHdg, 45, dt);
-          ac.x += Math.sin((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
-          ac.y += Math.cos((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
           break;
         }
 
@@ -1373,6 +1593,15 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
             ac.jetbridgeExtend = 0;
             ac.phase = 'PUSHBACK';
             ac.pushbackTarget = TAXI_NODES.get(ac.targetGate.pushbackNodeId);
+            const pushPath = ac.pushbackTarget
+              ? findTaxiPath(ac.pushbackTarget.id, tkSpec.lineupId, true)
+              : [];
+            ac.pushbackNextHeading =
+              pushPath.length > 1
+                ? headingToPoint(pushPath[0].x, pushPath[0].y, pushPath[1].x, pushPath[1].y)
+                : this.flow === 'NORTH_36'
+                  ? 0
+                  : 180;
             this.pushLog(
               ac.isC919Special ? 'C919' : 'TAXI',
               ac.id,
@@ -1389,6 +1618,21 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
             ac.phase = 'TAXI_OUT';
             break;
           }
+          // Hold pushback momentarily if another moving ground aircraft is directly behind pushNode
+          const pushBlocked = this.aircraft.some((other) => {
+            if (other.id === ac.id) return false;
+            if (other.phase === 'PARKED' || other.phase === 'APPROACH' || other.phase === 'CLIMB_OUT') {
+              return false;
+            }
+            const dPush = Math.hypot(other.x - pushNode.x, other.y - pushNode.y);
+            const dSelf = Math.hypot(other.x - ac.x, other.y - ac.y);
+            return dPush < 42 || dSelf < 36;
+          });
+          if (pushBlocked) {
+            ac.speedMs = 0;
+            ac.speedKt = 0;
+            break;
+          }
           const dx = pushNode.x - ac.x;
           const dy = pushNode.y - ac.y;
           const dist = Math.hypot(dx, dy);
@@ -1398,11 +1642,15 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
           ac.x += (dx / Math.max(1, dist)) * step;
           ac.y += (dy / Math.max(1, dist)) * step;
 
-          const desiredHeading = this.flow === 'NORTH_36' ? 0 : 180;
-          ac.heading = turnToward(ac.heading, desiredHeading, 24, dt);
+          const desiredHeading =
+            ac.pushbackNextHeading ?? (this.flow === 'NORTH_36' ? 0 : 180);
+          ac.heading = turnToward(ac.heading, desiredHeading, 42, dt);
 
-          if (dist < 10) {
+          if (dist < 4.5) {
             const path = findTaxiPath(pushNode.id, tkSpec.lineupId, true);
+            ac.x = pushNode.x;
+            ac.y = pushNode.y;
+            ac.lastWaypoint = { x: pushNode.x, y: pushNode.y };
             ac.routeQueue = path.slice(1);
             ac.runwayId = tkSpec.rwyLabel;
             ac.phase = 'TAXI_OUT';
@@ -1421,12 +1669,29 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
             ac.deadlockBypassSec = 0;
             break;
           }
-          const target = ac.routeQueue[0];
-          const dx = target.x - ac.x;
-          const dy = target.y - ac.y;
-          const dist = Math.hypot(dx, dy);
 
-          if (ac.routeQueue.length === 1 && dist < 85 && this.isTakeoffRunwayOccupied(ac.id)) {
+          const lineupNode = TAXI_NODES.get(tkSpec.lineupId);
+          const prRwy1 = projectOntoRunway(RUNWAYS[1], ac);
+          const hasHoldOrRunwayTraffic =
+            this.isTakeoffRunwayOccupied(ac.id) ||
+            this.aircraft.some(
+              (o) =>
+                o.id !== ac.id &&
+                lineupNode !== undefined &&
+                ((o.phase === 'HOLD_SHORT' &&
+                  Math.hypot(o.x - lineupNode.x, o.y - lineupNode.y) < 120) ||
+                  (o.phase === 'TAXI_OUT' &&
+                    Math.abs(projectOntoRunway(RUNWAYS[1], o).lateral) < 56 &&
+                    Math.abs(o.y - lineupNode.y) < 120)),
+            );
+          if (
+            ac.routeQueue.length <= 5 &&
+            lineupNode &&
+            Math.abs(prRwy1.lateral) >= 56 &&
+            Math.abs(prRwy1.lateral) < 92 &&
+            Math.abs(ac.y - lineupNode.y) < 160 &&
+            hasHoldOrRunwayTraffic
+          ) {
             ac.phase = 'HOLD_SHORT';
             ac.holdShortEnteredSeq = ++this.holdSeq;
             ac.isInRunwayQueue = true;
@@ -1437,18 +1702,15 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
             break;
           }
 
-          if (dist < 18) {
-            ac.routeQueue.shift();
-            break;
+          const reachedLineup = this.stepAlongTaxiQueue(ac, spec.taxiSpeedMs, dt, 7.5);
+          if (reachedLineup && lineupNode) {
+            // Once already at threshold lineup node, complete LINEUP rather than parking HOLD_SHORT on the runway
+            ac.phase = 'LINEUP';
+            ac.isInRunwayQueue = false;
+            ac.taxiWaitSec = 0;
+            ac.deadlockBypassSec = 0;
+            ac.routeQueue = [lineupNode];
           }
-
-          const desiredSpeed = this.resolveTaxiDesiredSpeed(ac, spec.taxiSpeedMs, dist, dt);
-          ac.speedMs += (desiredSpeed - ac.speedMs) * Math.min(1, dt * 4);
-          ac.speedKt = Math.round(ac.speedMs * 1.9438);
-          const targetHdg = headingToPoint(ac.x, ac.y, target.x, target.y);
-          ac.heading = turnToward(ac.heading, targetHdg, 45, dt);
-          ac.x += Math.sin((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
-          ac.y += Math.cos((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
           break;
         }
 
@@ -1460,21 +1722,37 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
         }
 
         case 'LINEUP': {
+          if (ac.routeQueue.length > 1) {
+            this.stepAlongTaxiQueue(ac, 9.5, dt, 6.5);
+            break;
+          }
           const lineupNode = ac.routeQueue[0] ?? TAXI_NODES.get(tkSpec.lineupId)!;
           const dx = lineupNode.x - ac.x;
           const dy = lineupNode.y - ac.y;
           const dist = Math.hypot(dx, dy);
-          if (dist > 14) {
-            ac.speedMs = 7;
-            ac.speedKt = 14;
+          if (dist > 5) {
+            ac.speedMs = 9.5;
+            ac.speedKt = 18;
             const hdg = headingToPoint(ac.x, ac.y, lineupNode.x, lineupNode.y);
-            ac.heading = turnToward(ac.heading, hdg, 55, dt);
+            ac.heading = turnToward(ac.heading, hdg, 120, dt);
             ac.x += Math.sin((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
             ac.y += Math.cos((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
           } else {
-            ac.heading = turnToward(ac.heading, tkSpec.heading, 75, dt);
-            if (Math.abs(angleDiff(ac.heading, tkSpec.heading)) < 4) {
+            ac.speedMs = Math.max(0, ac.speedMs - 6 * dt);
+            ac.speedKt = Math.round(ac.speedMs * 1.9438);
+            const cPt = runwayCenterAtY(RUNWAYS[1], ac.y);
+            ac.x += (cPt.x - ac.x) * Math.min(1, dt * 10);
+            ac.heading = turnToward(ac.heading, tkSpec.heading, 120, dt);
+            const latErr = Math.abs(projectOntoRunway(RUNWAYS[1], ac).lateral);
+            if (
+              Math.abs(angleDiff(ac.heading, tkSpec.heading)) < 1.0 &&
+              latErr < 0.8 &&
+              !this.isTakeoffRunwayOccupied(ac.id, true)
+            ) {
+              ac.x = cPt.x;
               ac.heading = tkSpec.heading;
+              ac.lastWaypoint = undefined;
+              ac.routeQueue = [];
               ac.phase = 'TAKEOFF';
               this.onTakeoffCallback?.(ac);
               this.pushLog(
@@ -1493,8 +1771,10 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
         case 'TAKEOFF': {
           ac.speedMs = Math.min(spec.rotateSpeedMs + 8, ac.speedMs + spec.takeoffAccelMs2 * 1.45 * dt);
           ac.speedKt = Math.round(ac.speedMs * 1.9438);
+          ac.heading = tkSpec.heading;
           ac.x += Math.sin((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
           ac.y += Math.cos((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
+          ac.x = runwayCenterAtY(RUNWAYS[1], ac.y).x;
 
           if (ac.speedMs >= spec.rotateSpeedMs) {
             ac.phase = 'CLIMB_OUT';
@@ -1506,8 +1786,11 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
           ac.speedMs = Math.min(115, ac.speedMs + 2.5 * dt);
           ac.speedKt = Math.round(ac.speedMs * 1.9438);
           ac.altitudeFt += 42 * dt * 10;
+          ac.heading = tkSpec.heading;
           ac.x += Math.sin((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
           ac.y += Math.cos((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
+          const cl = runwayCenterAtY(RUNWAYS[1], ac.y);
+          ac.x += (cl.x - ac.x) * Math.min(1, dt * 6);
 
           if (Math.abs(ac.y) > 4600 || Math.abs(ac.x) > 4200) {
             this.aircraft.splice(i, 1);

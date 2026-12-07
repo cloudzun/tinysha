@@ -587,6 +587,26 @@ function collectTaxiways({ ways }) {
   return taxiways;
 }
 
+function collectRunways({ ways }) {
+  const runways = [];
+  for (const way of ways.values()) {
+    if (way.tags.aeroway !== 'runway') continue;
+    if (way.coords.length < 2) continue;
+    if (!way.coords.some((c) => inBox(c, AIRFIELD_BOX))) continue;
+    const pieces = clipPolylineToBox(way.coords, AIRFIELD_BOX);
+    pieces.forEach((piece, idx) => {
+      const simplified = simplifyDP(piece, 1.0, false).map(roundCoord);
+      if (simplified.length < 2) return;
+      runways.push({
+        id: pieces.length > 1 ? `way/${way.id}-${idx}` : `way/${way.id}`,
+        ref: way.tags.ref ?? '',
+        points: simplified,
+      });
+    });
+  }
+  return runways;
+}
+
 function meanPoint(points, fallback) {
   if (!points.length) return fallback;
   let lat = 0;
@@ -743,6 +763,7 @@ function buildOfflineFallback() {
       railLines: existing.railLines ?? [],
       aprons: existing.aprons ?? [],
       taxiways: existing.taxiways ?? [],
+      runways: existing.runways ?? [],
       transitPois: existing.transitPois ?? DEFAULT_TRANSIT_POIS,
     };
   }
@@ -766,6 +787,7 @@ async function main() {
   let railLines;
   let aprons = [];
   let taxiways = [];
+  let runways = [];
   let transitPois;
 
   if (dataset) {
@@ -773,6 +795,7 @@ async function main() {
     railLines = collectRailLines(dataset);
     aprons = collectAprons(dataset);
     taxiways = collectTaxiways(dataset);
+    runways = collectRunways(dataset);
     transitPois = collectTransitPois(dataset);
   } else {
     const fb = buildOfflineFallback();
@@ -783,6 +806,7 @@ async function main() {
     railLines = fb.railLines;
     aprons = fb.aprons ?? [];
     taxiways = fb.taxiways ?? [];
+    runways = fb.runways ?? [];
     transitPois = fb.transitPois;
   }
 
@@ -795,6 +819,7 @@ async function main() {
     railLines,
     aprons,
     taxiways,
+    runways,
     transitPois,
   };
 
@@ -808,7 +833,7 @@ async function main() {
   console.log(`Wrote ${path.relative(REPO_ROOT, OUT_PATH)} (${bytes} bytes, ${(bytes / 1024).toFixed(1)} KB)`);
   console.log(`Buildings (${buildings.length}):`, byKind);
   console.log(`Rail lines (${railLines.length}):`, railByKind);
-  console.log(`Aprons: ${aprons.length}, Taxiways: ${taxiways.length}`);
+  console.log(`Aprons: ${aprons.length}, Taxiways: ${taxiways.length}, Runways: ${runways.length}`);
   console.log('Transit POIs:', transitPois);
 }
 
