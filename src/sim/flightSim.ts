@@ -4,7 +4,7 @@ import {
   type AirlineDef,
   type SpecialLiveryCode,
 } from '../data/airlines';
-import type { RunwayFlow } from '../data/metar';
+import type { RunwayFlow, WeatherCondition } from '../data/metar';
 import type { AircraftState, FlightDataProvider } from '../data/provider';
 import {
   formatShanghaiClockFromOffset,
@@ -24,12 +24,14 @@ import {
   runwayCenterAtY,
   runwayHeadingDeg,
   runwayPointFromEnd,
+  type RunwaySpec,
 } from '../world/hongqiaoMap';
 import {
   findTaxiPath,
   GATES,
   RUNWAY_EXIT_NODE_IDS,
   TAKEOFF_LINEUP_NODES,
+  TAXI_ADJ,
   TAXI_NODES,
   type GateSpec,
   type TaxiNode,
@@ -65,11 +67,44 @@ interface InternalAircraft extends AircraftState {
   assignedExitId?: string;
   lastWaypoint?: { x: number; y: number };
   hasEmittedTouchdown: boolean;
+  hasEvaluatedStormGoAround?: boolean;
+  landingRunwayIdx?: 0 | 1;
   taxiWaitSec?: number;
   deadlockBypassSec?: number;
   isInRunwayQueue?: boolean;
   holdShortEnteredSeq?: number;
 }
+
+function discoverRunwayExitsFor(rwy: RunwaySpec, dir: 'NORTH_36' | 'SOUTH_18'): string[] {
+  const entries: { id: string; sAlongRoll: number }[] = [];
+  for (const n of TAXI_NODES.values()) {
+    if (n.kind !== 'runway') continue;
+    const pr = projectOntoRunway(rwy, n);
+    if (Math.abs(pr.lateral) > 4.0) continue;
+    const adj = TAXI_ADJ.get(n.id) ?? [];
+    const hasValidExitBranch = adj.some((e) => {
+      if (e.isRunwayLink) return false;
+      const to = TAXI_NODES.get(e.to);
+      if (!to) return false;
+      const dx = to.x - n.x;
+      const dy = to.y - n.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const forwardDot = dir === 'NORTH_36' ? dy / len : -dy / len;
+      return forwardDot >= -0.18;
+    });
+    if (!hasValidExitBranch) continue;
+    const sAlongRoll = dir === 'NORTH_36' ? pr.sFromSouth : pr.sFromNorth;
+    if (sAlongRoll < 450) continue;
+    entries.push({ id: n.id, sAlongRoll });
+  }
+  entries.sort((a, b) => a.sAlongRoll - b.sAlongRoll);
+  return entries.map((e) => e.id);
+}
+
+const WEST_RUNWAY_EXIT_NODE_IDS = {
+  NORTH_36: discoverRunwayExitsFor(RUNWAYS[1], 'NORTH_36'),
+  SOUTH_18: discoverRunwayExitsFor(RUNWAYS[1], 'SOUTH_18'),
+};
 
 function normalizeBoardGate(raw?: string): string {
   if (!raw) return '';
@@ -194,6 +229,8 @@ function phaseToFidsStatus(ac: AircraftState): {
   switch (ac.phase) {
     case 'APPROACH':
       return { statusZh: '正在进近', tone: 'cyan' };
+    case 'GO_AROUND':
+      return { statusZh: '复飞拉起', tone: 'rose' };
     case 'LANDING_ROLL':
       return { statusZh: '已落地', tone: 'green' };
     case 'TAXI_IN':
@@ -221,6 +258,12 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
   private particles: SmokeParticle[] = [];
   private dispatchLogs: DispatchLogEntry[] = [];
   private flow: RunwayFlow = 'NORTH_36';
+  private weatherCondition: WeatherCondition = 'CLEAR';
+  private manualAtcMode = false;
+  private singleRunwayMode = false;
+  private clearedForTakeoffIds = new Set<string>();
+  private simElapsedSec = 0;
+  private lastTakeoffSec = -999;
   private nextId = 1;
   private holdSeq = 0;
   private spawnCooldown = 0;
@@ -253,6 +296,7 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
   private onDispatchCallback?: (entry: DispatchLogEntry) => void;
   private onTakeoffCallback?: (ac: AircraftState) => void;
   private onTouchdownCallback?: (ac: AircraftState) => void;
+  private onGoAroundCallback?: (ac: AircraftState) => void;
 
   constructor(initialFlow: RunwayFlow = 'NORTH_36') {
     this.flow = initialFlow;
@@ -263,10 +307,186 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     onDispatch?: (entry: DispatchLogEntry) => void;
     onTakeoff?: (ac: AircraftState) => void;
     onTouchdown?: (ac: AircraftState) => void;
+    onGoAround?: (ac: AircraftState) => void;
   }): void {
     this.onDispatchCallback = opts.onDispatch;
     this.onTakeoffCallback = opts.onTakeoff;
     this.onTouchdownCallback = opts.onTouchdown;
+    this.onGoAroundCallback = opts.onGoAround;
+  }
+
+  public setWeatherCondition(cond: WeatherCondition): void {
+    this.weatherCondition = cond;
+  }
+
+  public getWeatherCondition(): WeatherCondition {
+    return this.weatherCondition;
+  }
+
+  private getApproachSpawnScale(): number {
+    let scale = 1.0;
+    if (this.weatherCondition === 'STORM') scale = 1.5;
+    else if (this.weatherCondition === 'MIST') scale = 1.35;
+    else if (this.weatherCondition === 'RAIN') scale = 1.15;
+    if (this.singleRunwayMode) scale *= 1.25;
+    return scale;
+  }
+
+  private getMinTakeoffGapSec(): number {
+    if (this.weatherCondition === 'STORM') return 14;
+    if (this.weatherCondition === 'MIST') return 11;
+    if (this.weatherCondition === 'RAIN') return 8;
+    return 5;
+  }
+
+  public setManualAtcMode(enabled: boolean): void {
+    if (this.manualAtcMode === enabled) return;
+    this.manualAtcMode = enabled;
+    if (!enabled) {
+      this.clearedForTakeoffIds.clear();
+      for (const ac of this.aircraft) {
+        ac.awaitingTakeoffClearance = false;
+      }
+      this.pushLog(
+        'TAXI',
+        'tower',
+        'Mini ATC 切换为自动放行模式',
+        '已自动解除跑道外等待限制，恢复常规自动放行',
+      );
+      this.promoteNextHoldShort(this.takeoffRunwayNodes());
+    } else {
+      this.pushLog(
+        'TAXI',
+        'tower',
+        'Mini ATC 手动放行模式已开启',
+        '跑道外排首离场航班需手动下达起飞许可后方可进跑道',
+      );
+      this.promoteNextHoldShort(this.takeoffRunwayNodes());
+    }
+  }
+
+  public isManualAtcMode(): boolean {
+    return this.manualAtcMode;
+  }
+
+  public grantTakeoffClearance(aircraftId: string): boolean {
+    const ac = this.aircraft.find((a) => a.id === aircraftId);
+    if (!ac || ac.phase !== 'HOLD_SHORT') return false;
+    this.clearedForTakeoffIds.add(ac.id);
+    ac.awaitingTakeoffClearance = false;
+    const tkSpec = this.takeoffRunwayNodes();
+    this.pushLog(
+      ac.isC919Special ? 'C919' : 'TAKEOFF',
+      ac.id,
+      `塔台核准 ${ac.flightNumber} 进跑道 ${tkSpec.rwyLabel} 起飞`,
+      `Cleared for takeoff RWY ${tkSpec.rwyLabel} · ${ac.destIata === 'TBA' ? '过站待放行' : `飞往 ${ac.destCity} (${ac.destIata})`}`,
+    );
+    this.promoteNextHoldShort(tkSpec);
+    return true;
+  }
+
+  public setSingleRunwayMode(enabled: boolean): void {
+    if (this.singleRunwayMode === enabled) return;
+    this.singleRunwayMode = enabled;
+    const rwyLabel = this.flow === 'NORTH_36' ? '36L' : '18R';
+    if (enabled) {
+      this.pushLog(
+        'TAXI',
+        'tower',
+        `单跑道演练模式已开启（起降共用西跑道 ${rwyLabel}）`,
+        '东跑道 18L/36R 暂停使用 · 实施起降互斥净空保护',
+      );
+    } else {
+      this.pushLog(
+        'TAXI',
+        'tower',
+        `恢复双跑道独立平行运行`,
+        this.flow === 'NORTH_36' ? '36L 起飞 / 36R 降落' : '18R 起飞 / 18L 降落',
+      );
+    }
+  }
+
+  public isSingleRunwayMode(): boolean {
+    return this.singleRunwayMode;
+  }
+
+  private enterGoAround(ac: InternalAircraft, reason: string): boolean {
+    if (ac.phase !== 'APPROACH') return false;
+    const acLandSpec = this.landingRunwaySpec(ac.landingRunwayIdx ?? 0);
+    ac.phase = 'GO_AROUND';
+    ac.goAroundCount = (ac.goAroundCount ?? 0) + 1;
+    ac.hasEvaluatedStormGoAround = true;
+    ac.heading = acLandSpec.heading;
+    ac.altitudeFt = Math.max(ac.altitudeFt, 220);
+    ac.speedMs = Math.max(ac.speedMs, AIRCRAFT_SPECS[ac.model].approachSpeedMs * 1.08);
+    ac.speedKt = Math.round(ac.speedMs * 1.9438);
+    ac.runwayId = acLandSpec.rwyLabel;
+    this.pushLog(
+      ac.isC919Special ? 'C919' : 'LAND',
+      ac.id,
+      `${ac.flightNumber} 执行复飞 GO-AROUND (${acLandSpec.rwyLabel})`,
+      `${reason} · 第 ${ac.goAroundCount} 次复飞，拉起爬升至 2800ft`,
+    );
+    this.onGoAroundCallback?.(ac);
+    return true;
+  }
+
+  public triggerGoAround(aircraftId: string): boolean {
+    const ac = this.aircraft.find((a) => a.id === aircraftId);
+    if (!ac || ac.phase !== 'APPROACH') return false;
+    return this.enterGoAround(ac, '塔台指令复飞');
+  }
+
+  public expeditePushback(aircraftId: string): boolean {
+    const ac = this.aircraft.find((a) => a.id === aircraftId);
+    if (!ac || ac.phase !== 'PARKED') return false;
+    ac.elapsedParkedSec = Math.max(ac.elapsedParkedSec, ac.parkedDurationSec - 0.3);
+    ac.dwellProgress = Math.min(0.99, ac.elapsedParkedSec / Math.max(1, ac.parkedDurationSec));
+    ac.jetbridgeExtend = Math.min(ac.jetbridgeExtend, 0.2);
+    ac.turnaroundStage = ac.hasJetbridge ? '撤桥准备顶推' : '撤梯准备顶推';
+    this.pushLog(
+      ac.isC919Special ? 'C919' : 'TAXI',
+      ac.id,
+      `${ac.flightNumber} 加速完成过站，申请顶推`,
+      `机位 ${ac.terminal}-${ac.gateId} · 即将撤离推出滑行`,
+    );
+    return true;
+  }
+
+  public getHourlyFlightHistogram(
+    nowDate?: Date,
+  ): { hour: number; dep: number; arr: number }[] {
+    const buckets = Array.from({ length: 24 }, (_, hour) => ({ hour, dep: 0, arr: 0 }));
+
+    if (this.liveVariFlightRecords.length > 0) {
+      for (const rec of this.liveVariFlightRecords) {
+        if (rec.flightState.includes('取消')) continue;
+        const planHhmm = hhmmFromStr(rec.planTime);
+        const eff = planHhmm !== '--:--' ? planHhmm : hhmmFromStr(rec.estTime);
+        if (eff === '--:--') continue;
+        const hour = Number(eff.slice(0, 2));
+        if (!Number.isInteger(hour) || hour < 0 || hour > 23) continue;
+        if (rec.direction === 'DEP') {
+          buckets[hour].dep += 1;
+        } else {
+          buckets[hour].arr += 1;
+        }
+      }
+      return buckets;
+    }
+
+    const baseMs = nowDate ? nowDate.getTime() : this.sessionStartMs;
+    for (const seed of HONGQIAO_SCHEDULE) {
+      const hhmm = formatShanghaiClockFromOffset(baseMs, seed.offsetMin);
+      const hour = Number(hhmm.slice(0, 2));
+      if (!Number.isInteger(hour) || hour < 0 || hour > 23) continue;
+      if (seed.direction === 'DEP') {
+        buckets[hour].dep += 1;
+      } else {
+        buckets[hour].arr += 1;
+      }
+    }
+    return buckets;
   }
 
   public setRunwayFlow(flow: RunwayFlow): void {
@@ -275,7 +495,15 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
       this.pushLog(
         'TAXI',
         'tower',
-        `跑道运行模式切换为 ${flow === 'NORTH_36' ? '向北 (36L起 / 36R落)' : '向南 (18R起 / 18L落)'}`,
+        `跑道运行模式切换为 ${
+          this.singleRunwayMode
+            ? flow === 'NORTH_36'
+              ? '向北单跑道 (36L起降)'
+              : '向南单跑道 (18R起降)'
+            : flow === 'NORTH_36'
+              ? '向北 (36L起 / 36R落)'
+              : '向南 (18R起 / 18L落)'
+        }`,
         '依据 ZSSS 实时风向自动调整',
       );
     }
@@ -313,6 +541,8 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
   public clearVariFlightFlights(): void {
     this.liveVariFlightRecords = [];
     this.liveRecordById.clear();
+    this.clearedForTakeoffIds.clear();
+    this.lastTakeoffSec = -999;
     this.aircraft = [];
     this.particles = [];
     this.dispatchLogs = [];
@@ -326,6 +556,8 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
   ): void {
     this.liveVariFlightRecords = records;
     this.liveRecordById.clear();
+    this.clearedForTakeoffIds.clear();
+    this.lastTakeoffSec = -999;
     this.aircraft = [];
     this.particles = [];
     this.dispatchLogs = [];
@@ -446,6 +678,10 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
         ac.dwellProgress = ac.elapsedParkedSec / ac.parkedDurationSec;
         this.aircraft.push(ac);
       }
+    }
+
+    for (const ac of this.aircraft) {
+      this.syncAircraftOverlayState(ac, tk);
     }
 
     this.pushLog(
@@ -671,7 +907,7 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     const startY = nearFinal
       ? landSpec.touchdownY + (landSpec.startApproachY - landSpec.touchdownY) * 0.45
       : landSpec.startApproachY;
-    const startX = runwayCenterAtY(RUNWAYS[0], startY).x;
+    const startX = runwayCenterAtY(landSpec.runway, startY).x;
 
     const ac = this.buildAircraftFromVariFlight(scheduleId, rec, gate, 'APPROACH');
     const spec = AIRCRAFT_SPECS[ac.model];
@@ -684,9 +920,11 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     ac.speedMs = spec.approachSpeedMs;
     ac.speedKt = Math.round(spec.approachSpeedMs * 1.9438);
     ac.runwayId = landSpec.rwyLabel;
+    ac.landingRunwayIdx = landSpec.runwayIdx;
     ac.hasJetbridge = false;
     ac.jetbridgeExtend = 0;
 
+    this.syncAircraftOverlayState(ac, this.takeoffRunwayNodes());
     this.aircraft.push(ac);
     this.pushLog(
       ac.isC919Special ? 'C919' : 'LAND',
@@ -800,7 +1038,9 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     };
   }
 
-  private landingRunwaySpec(): {
+  private landingRunwaySpec(forcedRunwayIdx?: 0 | 1): {
+    runway: RunwaySpec;
+    runwayIdx: 0 | 1;
     touchdownX: number;
     touchdownY: number;
     startApproachX: number;
@@ -809,31 +1049,131 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     heading: number;
     rwyLabel: string;
   } {
-    const eastRwy = RUNWAYS[0];
+    const runwayIdx: 0 | 1 = forcedRunwayIdx ?? (this.singleRunwayMode ? 1 : 0);
+    const rwy = RUNWAYS[runwayIdx];
+    const isWest = runwayIdx === 1;
     if (this.flow === 'NORTH_36') {
-      const td = runwayPointFromEnd(eastRwy, 'south', 360);
-      const app = runwayCenterAtY(eastRwy, -4400);
+      const td = runwayPointFromEnd(rwy, 'south', 360);
+      const app = runwayCenterAtY(rwy, -4400);
+      const exits =
+        isWest && WEST_RUNWAY_EXIT_NODE_IDS.NORTH_36.length > 0
+          ? WEST_RUNWAY_EXIT_NODE_IDS.NORTH_36
+          : RUNWAY_EXIT_NODE_IDS.NORTH_36;
       return {
+        runway: rwy,
+        runwayIdx,
         touchdownX: td.x,
         touchdownY: td.y,
         startApproachX: app.x,
         startApproachY: app.y,
-        exitNodeIds: RUNWAY_EXIT_NODE_IDS.NORTH_36,
-        heading: runwayHeadingDeg(eastRwy, 'north'),
-        rwyLabel: '36R',
+        exitNodeIds: exits,
+        heading: runwayHeadingDeg(rwy, 'north'),
+        rwyLabel: isWest ? '36L' : '36R',
       };
     }
-    const td = runwayPointFromEnd(eastRwy, 'north', 360);
-    const app = runwayCenterAtY(eastRwy, 4200);
+    const td = runwayPointFromEnd(rwy, 'north', 360);
+    const app = runwayCenterAtY(rwy, 4200);
+    const exits =
+      isWest && WEST_RUNWAY_EXIT_NODE_IDS.SOUTH_18.length > 0
+        ? WEST_RUNWAY_EXIT_NODE_IDS.SOUTH_18
+        : RUNWAY_EXIT_NODE_IDS.SOUTH_18;
     return {
+      runway: rwy,
+      runwayIdx,
       touchdownX: td.x,
       touchdownY: td.y,
       startApproachX: app.x,
       startApproachY: app.y,
-      exitNodeIds: RUNWAY_EXIT_NODE_IDS.SOUTH_18,
-      heading: runwayHeadingDeg(eastRwy, 'south'),
-      rwyLabel: '18L',
+      exitNodeIds: exits,
+      heading: runwayHeadingDeg(rwy, 'south'),
+      rwyLabel: isWest ? '18R' : '18L',
     };
+  }
+
+  private computeTurnaroundStage(ac: InternalAircraft): string | undefined {
+    if (ac.phase !== 'PARKED') return undefined;
+    const p = ac.dwellProgress;
+    if (p < 0.14) return ac.hasJetbridge ? '廊桥对接' : '客梯车对接';
+    if (p < 0.32) return '旅客下机';
+    if (p < 0.62) return '加油配餐与行李保障';
+    if (p < 0.88) return '旅客登机中';
+    return ac.hasJetbridge ? '撤桥准备顶推' : '撤梯准备顶推';
+  }
+
+  private syncAircraftOverlayState(
+    ac: InternalAircraft,
+    tkSpec: { lineupId: string; heading: number },
+  ): void {
+    ac.turnaroundStage = this.computeTurnaroundStage(ac);
+    switch (ac.phase) {
+      case 'PARKED':
+        ac.plannedRoute = [];
+        break;
+      case 'TAXI_IN':
+      case 'TAXI_OUT':
+      case 'HOLD_SHORT':
+      case 'LINEUP': {
+        const pts: { x: number; y: number }[] = [{ x: ac.x, y: ac.y }];
+        for (const node of ac.routeQueue) {
+          pts.push({ x: node.x, y: node.y });
+        }
+        if (pts.length === 1 && (ac.phase === 'HOLD_SHORT' || ac.phase === 'LINEUP')) {
+          const lineupNode = TAXI_NODES.get(tkSpec.lineupId);
+          if (lineupNode) pts.push({ x: lineupNode.x, y: lineupNode.y });
+        }
+        ac.plannedRoute = pts;
+        break;
+      }
+      case 'PUSHBACK':
+        ac.plannedRoute = ac.pushbackTarget
+          ? [
+              { x: ac.x, y: ac.y },
+              { x: ac.pushbackTarget.x, y: ac.pushbackTarget.y },
+            ]
+          : [];
+        break;
+      case 'APPROACH': {
+        const acLandSpec = this.landingRunwaySpec(ac.landingRunwayIdx ?? 0);
+        ac.plannedRoute = [
+          { x: ac.x, y: ac.y },
+          { x: acLandSpec.touchdownX, y: acLandSpec.touchdownY },
+        ];
+        break;
+      }
+      case 'LANDING_ROLL': {
+        const exitNode = ac.assignedExitId ? TAXI_NODES.get(ac.assignedExitId) : undefined;
+        if (exitNode) {
+          ac.plannedRoute = [
+            { x: ac.x, y: ac.y },
+            { x: exitNode.x, y: exitNode.y },
+          ];
+        } else {
+          const rad = (ac.heading * Math.PI) / 180;
+          ac.plannedRoute = [
+            { x: ac.x, y: ac.y },
+            { x: ac.x + Math.sin(rad) * 420, y: ac.y + Math.cos(rad) * 420 },
+          ];
+        }
+        break;
+      }
+      case 'GO_AROUND': {
+        const rad = (ac.heading * Math.PI) / 180;
+        ac.plannedRoute = [
+          { x: ac.x, y: ac.y },
+          { x: ac.x + Math.sin(rad) * 1400, y: ac.y + Math.cos(rad) * 1400 },
+        ];
+        break;
+      }
+      case 'TAKEOFF':
+      case 'CLIMB_OUT': {
+        const rad = (tkSpec.heading * Math.PI) / 180;
+        ac.plannedRoute = [
+          { x: ac.x, y: ac.y },
+          { x: ac.x + Math.sin(rad) * 1200, y: ac.y + Math.cos(rad) * 1200 },
+        ];
+        break;
+      }
+    }
   }
 
   private seedInitialState(): void {
@@ -896,18 +1236,25 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
       ac.jetbridgeExtend = 0;
       this.aircraft.push(ac);
     }
+    for (const ac of this.aircraft) {
+      this.syncAircraftOverlayState(ac, tk);
+    }
     this.scheduleCursor = 17;
   }
 
   private spawnArrival(nearFinal = false, forcedSeed?: ScheduledFlightSeed): InternalAircraft | null {
     // If real VariFlight schedule is active, spawn real upcoming ARR or DEP instead of dummy seed
     if (!forcedSeed && this.liveVariFlightRecords.length > 0) {
-      const nowMs = Date.now();
+      const nowDate = this.currentNowDate();
+      const nowMs = nowDate.getTime();
       const activeIds = new Set(this.aircraft.map((a) => a.scheduleId));
       let bestArr: { sid: string; rec: VariFlightRecord; score: number } | null = null;
       for (const [sid, rec] of this.liveRecordById.entries()) {
         if (rec.direction !== 'ARR' || activeIds.has(sid) || rec.flightState.includes('取消')) continue;
-        const ms = parseShanghaiDateMs(rec.estTime) ?? parseShanghaiDateMs(rec.planTime) ?? nowMs;
+        const ms =
+          parseShanghaiDateMs(rec.estTime, nowDate) ??
+          parseShanghaiDateMs(rec.planTime, nowDate) ??
+          nowMs;
         const score = Math.abs((ms - nowMs) / 60_000);
         if (!bestArr || score < bestArr.score) bestArr = { sid, rec, score };
       }
@@ -931,7 +1278,7 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     const startY = nearFinal
       ? landSpec.touchdownY + (landSpec.startApproachY - landSpec.touchdownY) * 0.45
       : landSpec.startApproachY;
-    const startX = runwayCenterAtY(RUNWAYS[0], startY).x;
+    const startX = runwayCenterAtY(landSpec.runway, startY).x;
 
     const spec = AIRCRAFT_SPECS[seed.model];
     const dist = Math.hypot(landSpec.touchdownX - startX, landSpec.touchdownY - startY);
@@ -948,9 +1295,11 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     ac.speedMs = spec.approachSpeedMs;
     ac.speedKt = Math.round(spec.approachSpeedMs * 1.9438);
     ac.runwayId = landSpec.rwyLabel;
+    ac.landingRunwayIdx = landSpec.runwayIdx;
     ac.hasJetbridge = false;
     ac.jetbridgeExtend = 0;
 
+    this.syncAircraftOverlayState(ac, this.takeoffRunwayNodes());
     this.aircraft.push(ac);
     this.pushLog(
       ac.isC919Special ? 'C919' : 'LAND',
@@ -1173,7 +1522,12 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
 
     for (const other of this.aircraft) {
       if (other.id === self.id) continue;
-      if (other.phase === 'APPROACH' || other.phase === 'CLIMB_OUT' || other.phase === 'PARKED') {
+      if (
+        other.phase === 'APPROACH' ||
+        other.phase === 'GO_AROUND' ||
+        other.phase === 'CLIMB_OUT' ||
+        other.phase === 'PARKED'
+      ) {
         continue;
       }
 
@@ -1252,7 +1606,12 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     const fy = Math.cos(rad);
     for (const other of this.aircraft) {
       if (other.id === self.id) continue;
-      if (other.phase === 'APPROACH' || other.phase === 'CLIMB_OUT' || other.phase === 'PARKED') {
+      if (
+        other.phase === 'APPROACH' ||
+        other.phase === 'GO_AROUND' ||
+        other.phase === 'CLIMB_OUT' ||
+        other.phase === 'PARKED'
+      ) {
         continue;
       }
       const dx = other.x - self.x;
@@ -1313,16 +1672,13 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     return Math.min(baseTaxiSpeedMs, distToWaypoint < 50 ? 6.5 : baseTaxiSpeedMs);
   }
 
-  private promoteNextHoldShort(tkSpec: { lineupId: string }): void {
-    if (this.isTakeoffRunwayOccupied('')) return;
-    if (
-      this.aircraft.some(
-        (o) => o.phase === 'TAXI_OUT' && this.isOnTakeoffRunway(o, 56),
-      )
-    ) {
-      return;
+  private promoteNextHoldShort(tkSpec: { lineupId: string; heading: number }): void {
+    for (const ac of this.aircraft) {
+      ac.awaitingTakeoffClearance = false;
     }
+
     let earliest: InternalAircraft | null = null;
+    let earliestCleared: InternalAircraft | null = null;
     for (const ac of this.aircraft) {
       if (ac.phase !== 'HOLD_SHORT') continue;
       if (
@@ -1331,20 +1687,48 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
       ) {
         earliest = ac;
       }
+      if (
+        this.clearedForTakeoffIds.has(ac.id) &&
+        (!earliestCleared ||
+          (ac.holdShortEnteredSeq ?? Infinity) <
+            (earliestCleared.holdShortEnteredSeq ?? Infinity))
+      ) {
+        earliestCleared = ac;
+      }
     }
     if (!earliest) return;
+
+    const target = this.manualAtcMode ? earliestCleared : earliest;
+    if (this.manualAtcMode && !target) {
+      earliest.awaitingTakeoffClearance = true;
+      return;
+    }
+    if (!target) return;
+
+    if (this.isTakeoffRunwayOccupied('')) return;
+    if (
+      this.aircraft.some(
+        (o) => o.phase === 'TAXI_OUT' && this.isOnTakeoffRunway(o, 56),
+      )
+    ) {
+      return;
+    }
+
     const lineupNode = TAXI_NODES.get(tkSpec.lineupId);
     if (!lineupNode) return;
-    earliest.phase = 'LINEUP';
-    earliest.isInRunwayQueue = false;
-    earliest.taxiWaitSec = 0;
-    earliest.deadlockBypassSec = 0;
+    this.clearedForTakeoffIds.delete(target.id);
+    target.awaitingTakeoffClearance = false;
+    target.phase = 'LINEUP';
+    target.isInRunwayQueue = false;
+    target.taxiWaitSec = 0;
+    target.deadlockBypassSec = 0;
     if (
-      earliest.routeQueue.length === 0 ||
-      earliest.routeQueue[earliest.routeQueue.length - 1].id !== lineupNode.id
+      target.routeQueue.length === 0 ||
+      target.routeQueue[target.routeQueue.length - 1].id !== lineupNode.id
     ) {
-      earliest.routeQueue = [lineupNode];
+      target.routeQueue = [lineupNode];
     }
+    this.syncAircraftOverlayState(target, tkSpec);
   }
 
   /**
@@ -1454,17 +1838,30 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
   }
 
   private isTakeoffRunwayOccupied(excludeId: string, forTakeoffRoll = false): boolean {
+    if (forTakeoffRoll && this.simElapsedSec - this.lastTakeoffSec < this.getMinTakeoffGapSec()) {
+      return true;
+    }
     const rwy = RUNWAYS[1];
+    const westLandSpec = this.landingRunwaySpec(1);
     for (const other of this.aircraft) {
       if (other.id === excludeId) continue;
       if (other.phase === 'LINEUP') return true;
       if (other.phase === 'TAKEOFF') {
         if (forTakeoffRoll) return true;
-        // Real ATC "Line up and wait": allow next departure to enter LINEUP once preceding takeoff is >1100m downrange
+        // Real ATC "Line up and wait": allow next departure to enter LINEUP once preceding takeoff is >800m downrange
         const pr = projectOntoRunway(rwy, other);
         const sTraveled = this.flow === 'NORTH_36' ? pr.sFromSouth : pr.sFromNorth;
         if (sTraveled < 800 || other.speedKt < 72) return true;
         continue;
+      }
+      if (other.phase === 'LANDING_ROLL' && (other.landingRunwayIdx === 1 || this.isOnTakeoffRunway(other, 48))) {
+        return true;
+      }
+      if (other.phase === 'APPROACH' && other.landingRunwayIdx === 1) {
+        const distToTd = Math.hypot(westLandSpec.touchdownX - other.x, westLandSpec.touchdownY - other.y);
+        if (distToTd < (forTakeoffRoll ? 2200 : 1650)) {
+          return true;
+        }
       }
       if ((other.phase === 'TAXI_IN' || other.phase === 'TAXI_OUT') && this.isOnTakeoffRunway(other, 46)) {
         return true;
@@ -1473,8 +1870,23 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
     return false;
   }
 
+  private isWestRunwayBlockedForLanding(excludeId: string): boolean {
+    for (const other of this.aircraft) {
+      if (other.id === excludeId) continue;
+      if (other.phase === 'LINEUP' || other.phase === 'TAKEOFF') return true;
+      if (other.phase === 'LANDING_ROLL' && (other.landingRunwayIdx === 1 || this.isOnTakeoffRunway(other, 48))) {
+        return true;
+      }
+      if ((other.phase === 'TAXI_IN' || other.phase === 'TAXI_OUT') && this.isOnTakeoffRunway(other, 48)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public update(dtSec: number): void {
     const dt = Math.min(dtSec, 0.1);
+    this.simElapsedSec += dt;
 
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
@@ -1491,32 +1903,61 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
 
     this.spawnCooldown -= dt;
     const activeApproaches = this.aircraft.filter(
-      (a) => a.phase === 'APPROACH' || a.phase === 'LANDING_ROLL',
+      (a) => a.phase === 'APPROACH' || a.phase === 'LANDING_ROLL' || a.phase === 'GO_AROUND',
     ).length;
-    if (this.spawnCooldown <= 0 && activeApproaches < 2 && this.aircraft.length < 20) {
+    const maxActiveApproaches = this.singleRunwayMode ? 1 : 2;
+    if (this.spawnCooldown <= 0 && activeApproaches < maxActiveApproaches && this.aircraft.length < 20) {
       this.spawnArrival(false);
-      this.spawnCooldown = 14 + Math.random() * 10;
+      this.spawnCooldown = (14 + Math.random() * 10) * this.getApproachSpawnScale();
     }
 
-    const landSpec = this.landingRunwaySpec();
     const tkSpec = this.takeoffRunwayNodes();
 
     for (let i = this.aircraft.length - 1; i >= 0; i--) {
       const ac = this.aircraft[i];
       const spec = AIRCRAFT_SPECS[ac.model];
+      let removed = false;
 
       switch (ac.phase) {
         case 'APPROACH': {
-          const dx = landSpec.touchdownX - ac.x;
-          const dy = landSpec.touchdownY - ac.y;
+          const acLandSpec = this.landingRunwaySpec(ac.landingRunwayIdx ?? 0);
+          const dx = acLandSpec.touchdownX - ac.x;
+          const dy = acLandSpec.touchdownY - ac.y;
           const dist = Math.hypot(dx, dy);
+
+          // Single-runway mutual exclusion guard before touchdown
+          if (
+            acLandSpec.runwayIdx === 1 &&
+            dist >= 320 &&
+            dist <= 720 &&
+            this.isWestRunwayBlockedForLanding(ac.id)
+          ) {
+            this.enterGoAround(ac, '单跑道净空未满足，指令复飞');
+            break;
+          }
+
+          // Storm weather automatic windshear go-around (at most once per aircraft)
+          if (
+            dist >= 350 &&
+            dist <= 650 &&
+            this.weatherCondition === 'STORM' &&
+            !ac.hasEvaluatedStormGoAround &&
+            (ac.goAroundCount ?? 0) === 0
+          ) {
+            ac.hasEvaluatedStormGoAround = true;
+            if (Math.random() < 0.28) {
+              this.enterGoAround(ac, '雷雨风切变自动复飞');
+              break;
+            }
+          }
+
           const lookY =
             this.flow === 'NORTH_36'
-              ? Math.min(landSpec.touchdownY, ac.y + 320)
-              : Math.max(landSpec.touchdownY, ac.y - 320);
-          const aimPt = runwayCenterAtY(RUNWAYS[0], lookY);
+              ? Math.min(acLandSpec.touchdownY, ac.y + 320)
+              : Math.max(acLandSpec.touchdownY, ac.y - 320);
+          const aimPt = runwayCenterAtY(acLandSpec.runway, lookY);
           const targetHdg =
-            dist < 450 ? landSpec.heading : headingToPoint(ac.x, ac.y, aimPt.x, aimPt.y);
+            dist < 450 ? acLandSpec.heading : headingToPoint(ac.x, ac.y, aimPt.x, aimPt.y);
           ac.heading = turnToward(ac.heading, targetHdg, 35, dt);
           ac.speedMs = spec.approachSpeedMs * (dist < 400 ? 0.88 : 1);
           ac.speedKt = Math.round(ac.speedMs * 1.9438);
@@ -1525,16 +1966,18 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
           ac.y += Math.cos((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
 
           // Extended centerline localizer tracking
-          const clPt = runwayCenterAtY(RUNWAYS[0], ac.y);
+          const clPt = runwayCenterAtY(acLandSpec.runway, ac.y);
           ac.x += (clPt.x - ac.x) * Math.min(1, dt * 6);
 
           const passedTd =
-            this.flow === 'NORTH_36' ? ac.y >= landSpec.touchdownY : ac.y <= landSpec.touchdownY;
+            this.flow === 'NORTH_36'
+              ? ac.y >= acLandSpec.touchdownY
+              : ac.y <= acLandSpec.touchdownY;
           if (dist < 28 || passedTd) {
             ac.phase = 'LANDING_ROLL';
             ac.altitudeFt = 0;
-            ac.heading = landSpec.heading;
-            ac.x = runwayCenterAtY(RUNWAYS[0], ac.y).x;
+            ac.heading = acLandSpec.heading;
+            ac.x = runwayCenterAtY(acLandSpec.runway, ac.y).x;
             ac.assignedExitId = undefined;
             if (!ac.hasEmittedTouchdown) {
               ac.hasEmittedTouchdown = true;
@@ -1545,18 +1988,64 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
           break;
         }
 
-        case 'LANDING_ROLL': {
-          ac.speedMs = Math.max(13, ac.speedMs - 4.0 * dt);
+        case 'GO_AROUND': {
+          const acLandSpec = this.landingRunwaySpec(ac.landingRunwayIdx ?? 0);
+          ac.speedMs = Math.min(108, ac.speedMs + 5.5 * dt);
           ac.speedKt = Math.round(ac.speedMs * 1.9438);
-          ac.heading = landSpec.heading;
+          ac.altitudeFt = Math.min(2800, ac.altitudeFt + 380 * dt);
+          ac.heading = turnToward(ac.heading, acLandSpec.heading, 40, dt);
           ac.x += Math.sin((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
           ac.y += Math.cos((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
-          ac.x = runwayCenterAtY(RUNWAYS[0], ac.y).x;
+          const cl = runwayCenterAtY(acLandSpec.runway, ac.y);
+          ac.x += (cl.x - ac.x) * Math.min(1, dt * 4);
+
+          if (Math.abs(ac.y) > 4500 || Math.abs(ac.x) > 4200) {
+            const retryLandSpec = this.landingRunwaySpec();
+            const startY = retryLandSpec.startApproachY;
+            const startX = runwayCenterAtY(retryLandSpec.runway, startY).x;
+            const distToTd = Math.hypot(
+              retryLandSpec.touchdownX - startX,
+              retryLandSpec.touchdownY - startY,
+            );
+            ac.phase = 'APPROACH';
+            ac.landingRunwayIdx = retryLandSpec.runwayIdx;
+            ac.runwayId = retryLandSpec.rwyLabel;
+            ac.x = startX;
+            ac.y = startY;
+            ac.heading = headingToPoint(
+              startX,
+              startY,
+              retryLandSpec.touchdownX,
+              retryLandSpec.touchdownY,
+            );
+            ac.altitudeFt = Math.round(distToTd * 0.22);
+            ac.speedMs = spec.approachSpeedMs;
+            ac.speedKt = Math.round(spec.approachSpeedMs * 1.9438);
+            ac.hasEmittedTouchdown = false;
+            ac.hasEvaluatedStormGoAround = true;
+            this.pushLog(
+              ac.isC919Special ? 'C919' : 'LAND',
+              ac.id,
+              `${ac.flightNumber} 复飞后重新建立五边进近 ${retryLandSpec.rwyLabel}`,
+              `第 ${ac.goAroundCount ?? 1} 次复飞重进近 · 目标停机位 ${ac.terminal}-${ac.gateId}`,
+            );
+          }
+          break;
+        }
+
+        case 'LANDING_ROLL': {
+          const acLandSpec = this.landingRunwaySpec(ac.landingRunwayIdx ?? 0);
+          ac.speedMs = Math.max(13, ac.speedMs - 4.0 * dt);
+          ac.speedKt = Math.round(ac.speedMs * 1.9438);
+          ac.heading = acLandSpec.heading;
+          ac.x += Math.sin((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
+          ac.y += Math.cos((ac.heading * Math.PI) / 180) * ac.speedMs * dt;
+          ac.x = runwayCenterAtY(acLandSpec.runway, ac.y).x;
 
           const passedMid = this.flow === 'NORTH_36' ? ac.y > -200 : ac.y < 200;
           if (!ac.assignedExitId && (passedMid || ac.speedMs < 32)) {
             const aheadExits: { id: string; deltaS: number; estTaxilen: number }[] = [];
-            for (const eid of landSpec.exitNodeIds) {
+            for (const eid of acLandSpec.exitNodeIds) {
               const en = TAXI_NODES.get(eid);
               if (!en) continue;
               const deltaS = this.flow === 'NORTH_36' ? en.y - ac.y : ac.y - en.y;
@@ -1589,7 +2078,7 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
 
           if (reachedExit) {
             const exitId =
-              chosenExit?.id ?? landSpec.exitNodeIds[landSpec.exitNodeIds.length - 1];
+              chosenExit?.id ?? acLandSpec.exitNodeIds[acLandSpec.exitNodeIds.length - 1];
             const exitNode = TAXI_NODES.get(exitId);
             const path = findTaxiPath(exitId, ac.targetGate.nodeId, true);
             ac.routeQueue = path.length > 1 ? path.slice(1) : path;
@@ -1704,7 +2193,12 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
           // Hold pushback momentarily if another moving ground aircraft is directly behind pushNode
           const pushBlocked = this.aircraft.some((other) => {
             if (other.id === ac.id) return false;
-            if (other.phase === 'PARKED' || other.phase === 'APPROACH' || other.phase === 'CLIMB_OUT') {
+            if (
+              other.phase === 'PARKED' ||
+              other.phase === 'APPROACH' ||
+              other.phase === 'GO_AROUND' ||
+              other.phase === 'CLIMB_OUT'
+            ) {
               return false;
             }
             const dPush = Math.hypot(other.x - pushNode.x, other.y - pushNode.y);
@@ -1755,7 +2249,9 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
 
           const lineupNode = TAXI_NODES.get(tkSpec.lineupId);
           const prRwy1 = projectOntoRunway(RUNWAYS[1], ac);
+          const mustHoldForAtc = this.manualAtcMode && !this.clearedForTakeoffIds.has(ac.id);
           const hasHoldOrRunwayTraffic =
+            mustHoldForAtc ||
             this.isTakeoffRunwayOccupied(ac.id) ||
             this.aircraft.some(
               (o) =>
@@ -1787,12 +2283,21 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
 
           const reachedLineup = this.stepAlongTaxiQueue(ac, spec.taxiSpeedMs, dt, 7.5);
           if (reachedLineup && lineupNode) {
-            // Once already at threshold lineup node, complete LINEUP rather than parking HOLD_SHORT on the runway
-            ac.phase = 'LINEUP';
-            ac.isInRunwayQueue = false;
-            ac.taxiWaitSec = 0;
-            ac.deadlockBypassSec = 0;
-            ac.routeQueue = [lineupNode];
+            if (mustHoldForAtc) {
+              ac.phase = 'HOLD_SHORT';
+              ac.holdShortEnteredSeq = ++this.holdSeq;
+              ac.isInRunwayQueue = true;
+              ac.speedMs = 0;
+              ac.speedKt = 0;
+              ac.routeQueue = [lineupNode];
+            } else {
+              // Once already at threshold lineup node, complete LINEUP rather than parking HOLD_SHORT on the runway
+              ac.phase = 'LINEUP';
+              ac.isInRunwayQueue = false;
+              ac.taxiWaitSec = 0;
+              ac.deadlockBypassSec = 0;
+              ac.routeQueue = [lineupNode];
+            }
           }
           break;
         }
@@ -1836,6 +2341,9 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
               ac.heading = tkSpec.heading;
               ac.lastWaypoint = undefined;
               ac.routeQueue = [];
+              ac.awaitingTakeoffClearance = false;
+              this.clearedForTakeoffIds.delete(ac.id);
+              this.lastTakeoffSec = this.simElapsedSec;
               ac.phase = 'TAKEOFF';
               this.onTakeoffCallback?.(ac);
               this.pushLog(
@@ -1876,10 +2384,16 @@ export class HongqiaoFlightSimulator implements FlightDataProvider {
           ac.x += (cl.x - ac.x) * Math.min(1, dt * 6);
 
           if (Math.abs(ac.y) > 4600 || Math.abs(ac.x) > 4200) {
+            this.clearedForTakeoffIds.delete(ac.id);
             this.aircraft.splice(i, 1);
+            removed = true;
           }
           break;
         }
+      }
+
+      if (!removed) {
+        this.syncAircraftOverlayState(ac, tkSpec);
       }
     }
 

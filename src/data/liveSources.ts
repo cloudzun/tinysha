@@ -21,6 +21,19 @@ export interface DataSourceConfig {
 }
 
 const STORAGE_KEY = 'tinysha_datasource_v2';
+const SECRETS_STORAGE_KEY = 'tinysha_secrets_v1';
+
+interface PersistedDataSourceConfig {
+  mode: DataSourceMode;
+  readsbUrl: string;
+  readsbIntervalSec: number;
+  fr24IntervalSec: number;
+}
+
+interface SessionDataSourceSecrets {
+  variflightKey: string;
+  fr24Token: string;
+}
 
 const DEFAULT_CONFIG: DataSourceConfig = {
   mode: 'variflight',
@@ -32,30 +45,113 @@ const DEFAULT_CONFIG: DataSourceConfig = {
 };
 
 export function loadDataSourceConfig(): DataSourceConfig {
+  let parsedLocal: Partial<DataSourceConfig> = {};
+  let hasLegacySecrets = false;
+
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_CONFIG };
-    const parsed = JSON.parse(raw) as Partial<DataSourceConfig>;
-    const validModes: DataSourceMode[] = ['variflight', 'sim', 'readsb', 'readsb_demo', 'fr24'];
-    return {
-      mode: parsed.mode && validModes.includes(parsed.mode) ? parsed.mode : 'variflight',
-      variflightKey: typeof parsed.variflightKey === 'string' ? parsed.variflightKey : '',
-      readsbUrl:
-        typeof parsed.readsbUrl === 'string' && parsed.readsbUrl
-          ? parsed.readsbUrl
-          : DEFAULT_CONFIG.readsbUrl,
-      readsbIntervalSec: typeof parsed.readsbIntervalSec === 'number' ? parsed.readsbIntervalSec : 2,
-      fr24Token: typeof parsed.fr24Token === 'string' ? parsed.fr24Token : '',
-      fr24IntervalSec: typeof parsed.fr24IntervalSec === 'number' ? parsed.fr24IntervalSec : 30,
-    };
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object') {
+        parsedLocal = parsed as Partial<DataSourceConfig>;
+        hasLegacySecrets =
+          Object.prototype.hasOwnProperty.call(parsedLocal, 'variflightKey') ||
+          Object.prototype.hasOwnProperty.call(parsedLocal, 'fr24Token');
+      }
+    }
   } catch {
-    return { ...DEFAULT_CONFIG };
+    parsedLocal = {};
   }
+
+  let parsedSecrets: Partial<SessionDataSourceSecrets> = {};
+  try {
+    const rawSecrets = sessionStorage.getItem(SECRETS_STORAGE_KEY);
+    if (rawSecrets) {
+      const parsed = JSON.parse(rawSecrets) as unknown;
+      if (parsed && typeof parsed === 'object') {
+        parsedSecrets = parsed as Partial<SessionDataSourceSecrets>;
+      }
+    }
+  } catch {
+    parsedSecrets = {};
+  }
+
+  const validModes: DataSourceMode[] = ['variflight', 'sim', 'readsb', 'readsb_demo', 'fr24'];
+  const publicCfg: PersistedDataSourceConfig = {
+    mode: parsedLocal.mode && validModes.includes(parsedLocal.mode) ? parsedLocal.mode : 'variflight',
+    readsbUrl:
+      typeof parsedLocal.readsbUrl === 'string' && parsedLocal.readsbUrl
+        ? parsedLocal.readsbUrl
+        : DEFAULT_CONFIG.readsbUrl,
+    readsbIntervalSec:
+      typeof parsedLocal.readsbIntervalSec === 'number'
+        ? parsedLocal.readsbIntervalSec
+        : DEFAULT_CONFIG.readsbIntervalSec,
+    fr24IntervalSec:
+      typeof parsedLocal.fr24IntervalSec === 'number'
+        ? parsedLocal.fr24IntervalSec
+        : DEFAULT_CONFIG.fr24IntervalSec,
+  };
+
+  const legacyVariflightKey =
+    typeof parsedLocal.variflightKey === 'string' ? parsedLocal.variflightKey : '';
+  const legacyFr24Token =
+    typeof parsedLocal.fr24Token === 'string' ? parsedLocal.fr24Token : '';
+
+  const variflightKey =
+    (typeof parsedSecrets.variflightKey === 'string' && parsedSecrets.variflightKey) ||
+    legacyVariflightKey;
+  const fr24Token =
+    (typeof parsedSecrets.fr24Token === 'string' && parsedSecrets.fr24Token) ||
+    legacyFr24Token;
+
+  if (hasLegacySecrets) {
+    try {
+      if (variflightKey || fr24Token) {
+        const migratedSecrets: SessionDataSourceSecrets = { variflightKey, fr24Token };
+        sessionStorage.setItem(SECRETS_STORAGE_KEY, JSON.stringify(migratedSecrets));
+      }
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(publicCfg));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  return {
+    ...publicCfg,
+    variflightKey,
+    fr24Token,
+  };
 }
 
 export function saveDataSourceConfig(cfg: DataSourceConfig): void {
+  const publicCfg: PersistedDataSourceConfig = {
+    mode: cfg.mode,
+    readsbUrl: cfg.readsbUrl,
+    readsbIntervalSec: cfg.readsbIntervalSec,
+    fr24IntervalSec: cfg.fr24IntervalSec,
+  };
+  const secrets: SessionDataSourceSecrets = {
+    variflightKey: cfg.variflightKey,
+    fr24Token: cfg.fr24Token,
+  };
+
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(publicCfg));
+  } catch {
+    // ignore storage errors
+  }
+
+  try {
+    if (secrets.variflightKey || secrets.fr24Token) {
+      sessionStorage.setItem(SECRETS_STORAGE_KEY, JSON.stringify(secrets));
+    } else {
+      sessionStorage.removeItem(SECRETS_STORAGE_KEY);
+    }
   } catch {
     // ignore storage errors
   }

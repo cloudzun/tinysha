@@ -133,6 +133,8 @@ function phaseLabelZh(ac: AircraftState): string {
       return '加速起飞';
     case 'CLIMB_OUT':
       return '离场爬升';
+    case 'GO_AROUND':
+      return '复飞拉起';
   }
 }
 

@@ -2,6 +2,8 @@ export type RunwayFlow = 'NORTH_36' | 'SOUTH_18';
 
 export type WeatherCondition = 'CLEAR' | 'CLOUDY' | 'MIST' | 'RAIN' | 'STORM';
 
+export type WeatherOverride = 'LIVE' | WeatherCondition;
+
 export interface MetarData {
   source: 'live' | 'fallback';
   fetchedAt: string;
@@ -19,7 +21,7 @@ export interface MetarData {
   recommendedFlow: RunwayFlow;
 }
 
-function parseCondition(rawOb: string, cover: string): WeatherCondition {
+export function parseCondition(rawOb: string, cover: string): WeatherCondition {
   const upper = rawOb.toUpperCase();
   // Only the observation body describes current weather: BECMG/TEMPO/NOSIG/RMK
   // are trend/remark groups (e.g. "BECMG TL1110 ... TSRA") and must not be read
@@ -31,6 +33,51 @@ function parseCondition(rawOb: string, cover: string): WeatherCondition {
   if (/\bFG|\bBR|\bHZ/.test(observed)) return 'MIST';
   if (cover === 'BKN' || cover === 'OVC') return 'CLOUDY';
   return 'CLEAR';
+}
+
+export function applyWeatherOverride(
+  base: MetarData | null,
+  override: WeatherOverride,
+): MetarData | null {
+  if (override === 'LIVE' || !base) return base;
+
+  const cleanRaw = base.rawOb.replace(/\s*\[SANDBOX [A-Z]+\]$/, '');
+  const next: MetarData = {
+    ...base,
+    condition: override,
+    rawOb: `${cleanRaw} [SANDBOX ${override}]`,
+  };
+
+  switch (override) {
+    case 'STORM':
+      next.wspdMps = Math.max(base.wspdMps, 14);
+      next.wspdKt = Math.max(base.wspdKt, 27);
+      next.visibLabel = '2.5 km';
+      next.cover = 'OVC';
+      break;
+    case 'RAIN':
+      next.wspdMps = Math.max(base.wspdMps, 7);
+      next.wspdKt = Math.max(base.wspdKt, 14);
+      next.visibLabel = '4.0 km';
+      next.cover = 'OVC';
+      break;
+    case 'MIST':
+      next.wspdMps = Math.max(1, Math.min(base.wspdMps, 3));
+      next.wspdKt = Math.max(2, Math.min(base.wspdKt, 6));
+      next.visibLabel = '800 m';
+      next.cover = 'BKN';
+      break;
+    case 'CLOUDY':
+      next.visibLabel = '8.0 km';
+      next.cover = 'BKN';
+      break;
+    case 'CLEAR':
+      next.visibLabel = '10km+';
+      next.cover = 'CAVOK';
+      break;
+  }
+
+  return next;
 }
 
 export function computeFlowFromWind(wdir: number): RunwayFlow {

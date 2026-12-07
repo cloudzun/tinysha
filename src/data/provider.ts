@@ -8,6 +8,7 @@ import { latLonToWorld } from '../world/hongqiaoMap';
 
 export type FlightPhase =
   | 'APPROACH'
+  | 'GO_AROUND'
   | 'LANDING_ROLL'
   | 'TAXI_IN'
   | 'PARKED'
@@ -17,6 +18,8 @@ export type FlightPhase =
   | 'LINEUP'
   | 'TAKEOFF'
   | 'CLIMB_OUT';
+
+export type AircraftPhase = FlightPhase;
 
 export interface AircraftState {
   id: string;
@@ -58,6 +61,10 @@ export interface AircraftState {
   isLiveVariFlight?: boolean;
   livePicUrl?: string;
   liveGpsUpdatedAt?: string;
+  plannedRoute?: { x: number; y: number }[];
+  turnaroundStage?: string;
+  awaitingTakeoffClearance?: boolean;
+  goAroundCount?: number;
 }
 
 export interface FlightDataProvider {

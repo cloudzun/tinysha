@@ -231,15 +231,6 @@ function buildBusCorridors(): Point2D[][] {
   ];
 }
 
-const BUS_CORRIDORS = buildBusCorridors();
-const BUS_CORRIDOR_LENGTHS = BUS_CORRIDORS.map((pts) => {
-  let len = 0;
-  for (let i = 0; i < pts.length - 1; i++) {
-    len += Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
-  }
-  return Math.max(400, len);
-});
-
 interface ActiveTrafficRoute {
   points: Point2D[];
   lengthM: number;
@@ -247,37 +238,53 @@ interface ActiveTrafficRoute {
   oneway: boolean;
 }
 
+interface PolylineCacheEntry {
+  cumLens: number[];
+  totalLen: number;
+}
+
+const PolylineCache = new WeakMap<Point2D[], PolylineCacheEntry>();
+
+function getPolylineCache(points: Point2D[]): PolylineCacheEntry {
+  let entry = PolylineCache.get(points);
+  if (entry) return entry;
+  const n = points.length;
+  const cumLens = new Array<number>(Math.max(1, n));
+  cumLens[0] = 0;
+  let totalLen = 0;
+  for (let i = 0; i < n - 1; i++) {
+    totalLen += Math.hypot(points[i + 1].x - points[i].x, points[i + 1].y - points[i].y);
+    cumLens[i + 1] = totalLen;
+  }
+  entry = { cumLens, totalLen };
+  PolylineCache.set(points, entry);
+  return entry;
+}
+
+function buildActiveTrafficRoutes(): ActiveTrafficRoute[] {
+  const raw =
+    OSM_TRAFFIC_ROUTES.length > 0
+      ? OSM_TRAFFIC_ROUTES.map((r) => ({
+          points: r.points,
+          elevated: r.elevated,
+          oneway: r.oneway,
+        }))
+      : HIGHWAYS.map((hw) => ({
+          points: hw.points,
+          elevated: true,
+          oneway: false,
+        }));
+  return raw.map((r) => ({
+    ...r,
+    lengthM: Math.max(300, getPolylineCache(r.points).totalLen),
+  }));
+}
+
 const METRO_LINE_LENGTHS: Record<string, number> = Object.fromEntries(
-  METRO_LINES.map((line) => {
-    let len = 0;
-    for (let i = 0; i < line.path.length - 1; i++) {
-      len += Math.hypot(line.path[i + 1].x - line.path[i].x, line.path[i + 1].y - line.path[i].y);
-    }
-    return [line.id, Math.max(400, len)];
-  }),
+  METRO_LINES.map((line) => [line.id, Math.max(400, getPolylineCache(line.path).totalLen)]),
 );
 
 const CAR_COLORS = ['#F8FAFC', '#CBD5E1', '#1E293B', '#2DD4BF', '#FACC15', '#38BDF8'];
-
-const ACTIVE_TRAFFIC_ROUTES: ActiveTrafficRoute[] = (
-  OSM_TRAFFIC_ROUTES.length > 0
-    ? OSM_TRAFFIC_ROUTES.map((r) => ({
-        points: r.points,
-        elevated: r.elevated,
-        oneway: r.oneway,
-      }))
-    : HIGHWAYS.map((hw) => ({
-        points: hw.points,
-        elevated: true,
-        oneway: false,
-      }))
-).map((r) => {
-  let lengthM = 0;
-  for (let i = 0; i < r.points.length - 1; i++) {
-    lengthM += Math.hypot(r.points[i + 1].x - r.points[i].x, r.points[i + 1].y - r.points[i].y);
-  }
-  return { ...r, lengthM: Math.max(300, lengthM) };
-});
 
 function pickRoadIdxForHub(hubId: BusHubId, routeIdx: number): number {
   if (hubId === 'EAST_HUB') return routeIdx % 2 === 0 ? 0 : 1;
@@ -289,29 +296,36 @@ function samplePolyline(
   points: Point2D[],
   t: number,
 ): { x: number; y: number; heading: number } {
+  if (points.length === 0) return { x: 0, y: 0, heading: 180 };
+  if (points.length === 1) return { x: points[0].x, y: points[0].y, heading: 180 };
+
   const clamped = Math.max(0, Math.min(1, t));
-  let totalLen = 0;
-  const segLens: number[] = [];
-  for (let i = 0; i < points.length - 1; i++) {
-    const l = Math.hypot(points[i + 1].x - points[i].x, points[i + 1].y - points[i].y);
-    segLens.push(l);
-    totalLen += l;
+  const { cumLens, totalLen } = getPolylineCache(points);
+  if (totalLen <= 1e-6) {
+    return { x: points[0].x, y: points[0].y, heading: 180 };
   }
-  let targetDist = clamped * totalLen;
-  for (let i = 0; i < segLens.length; i++) {
-    if (targetDist <= segLens[i] || i === segLens.length - 1) {
-      const ratio = segLens[i] > 0 ? targetDist / segLens[i] : 0;
-      const p0 = points[i];
-      const p1 = points[i + 1];
-      const x = p0.x + (p1.x - p0.x) * ratio;
-      const y = p0.y + (p1.y - p0.y) * ratio;
-      const heading = ((Math.atan2(p1.x - p0.x, p1.y - p0.y) * 180) / Math.PI + 360) % 360;
-      return { x, y, heading };
+
+  const targetDist = clamped * totalLen;
+  let lo = 0;
+  let hi = points.length - 2;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (cumLens[mid + 1] < targetDist) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
     }
-    targetDist -= segLens[i];
   }
-  const p = points[points.length - 1];
-  return { x: p.x, y: p.y, heading: 180 };
+
+  const segStart = cumLens[lo];
+  const segLen = cumLens[lo + 1] - segStart;
+  const ratio = segLen > 1e-9 ? (targetDist - segStart) / segLen : 0;
+  const p0 = points[lo];
+  const p1 = points[lo + 1];
+  const x = p0.x + (p1.x - p0.x) * ratio;
+  const y = p0.y + (p1.y - p0.y) * ratio;
+  const heading = ((Math.atan2(p1.x - p0.x, p1.y - p0.y) * 180) / Math.PI + 360) % 360;
+  return { x, y, heading };
 }
 
 function wrappedMinuteDiff(targetMin: number, nowMin: number): number {
@@ -339,9 +353,67 @@ export class HongqiaoTransitSimulator {
   private dispatchedMetroTrips: MetroTrain[] = [];
   private dispatchedBusTrips: HubBus[] = [];
   private manualDispatchSeq = 1;
+  private busCorridors: Point2D[][] = [];
+  private busCorridorLengths: number[] = [];
+  private activeTrafficRoutes: ActiveTrafficRoute[] = [];
+  private onHsrDepartCallback?: (train: HsrTrain) => void;
 
   private currentNowDate(): Date {
     return this.simNowDate ?? new Date();
+  }
+
+  private refreshRoadGeometry(): void {
+    this.busCorridors = buildBusCorridors();
+    this.busCorridorLengths = this.busCorridors.map((pts) =>
+      Math.max(400, getPolylineCache(pts).totalLen),
+    );
+    this.activeTrafficRoutes = buildActiveTrafficRoutes();
+  }
+
+  public setCallbacks(opts: { onHsrDepart?: (train: HsrTrain) => void }): void {
+    this.onHsrDepartCallback = opts.onHsrDepart;
+  }
+
+  public reloadRoadCorridors(): void {
+    this.refreshRoadGeometry();
+    this.roadVehicles = [];
+    this.seedRoads();
+
+    for (const b of this.dispatchedBusTrips) {
+      const corridor = this.busCorridors[b.roadIdx];
+      const len = this.busCorridorLengths[b.roadIdx];
+      if (!corridor || !len) continue;
+      b.speed = (b.isAirportExpress ? 17.5 : 12.5) / len;
+      const s = samplePolyline(corridor, Math.max(0, Math.min(1, b.progress)));
+      const rad = (s.heading * Math.PI) / 180;
+      const laneOffset = b.dir * 2.2;
+      b.x = s.x + Math.cos(rad) * laneOffset;
+      b.y = s.y - Math.sin(rad) * laneOffset;
+      b.heading = b.dir === 1 ? s.heading : (s.heading + 180) % 360;
+    }
+    this.syncScheduledBuses(this.currentNowDate(), 0);
+  }
+
+  public getActiveServicesForAircraft(aircraftId: string): GroundServiceVehicle[] {
+    return this.groundVehicles.filter(
+      (gv) =>
+        gv.assignedAircraftId === aircraftId &&
+        (gv.serviceState === 'APPROACH' || gv.serviceState === 'SERVICING'),
+    );
+  }
+
+  public getHourlyHsrHistogram(): { hour: number; count: number }[] {
+    const buckets = Array.from({ length: 24 }, (_, hour) => ({ hour, count: 0 }));
+    for (const rec of this.hsrCatalog) {
+      const refMin = rec.aohDepartMin ?? rec.aohArriveMin;
+      if (refMin === null || !Number.isFinite(refMin)) continue;
+      const normMin = ((Math.floor(refMin) % 1440) + 1440) % 1440;
+      const hour = Math.floor(normMin / 60);
+      if (hour >= 0 && hour < 24) {
+        buckets[hour].count += 1;
+      }
+    }
+    return buckets;
   }
 
   public syncToSimTime(nowDate: Date | null, reseedHsr = false): void {
@@ -357,6 +429,7 @@ export class HongqiaoTransitSimulator {
   }
 
   constructor() {
+    this.refreshRoadGeometry();
     this.applyHsrTimetable(FALLBACK_AOH_TRAINS);
     const now = this.currentNowDate();
     this.syncScheduledMetro(now);
@@ -597,11 +670,11 @@ export class HongqiaoTransitSimulator {
   }
 
   private syncScheduledBuses(nowDate: Date = this.currentNowDate(), dtSec = 0): void {
-    const trips = getActiveBusScheduledTrips(nowDate, BUS_CORRIDOR_LENGTHS, pickRoadIdxForHub);
+    const trips = getActiveBusScheduledTrips(nowDate, this.busCorridorLengths, pickRoadIdxForHub);
     const nextList: HubBus[] = [];
 
     for (const trip of trips) {
-      const corridor = BUS_CORRIDORS[trip.roadIdx];
+      const corridor = this.busCorridors[trip.roadIdx];
       if (!corridor) continue;
       const s = samplePolyline(corridor, trip.progress);
       const rad = (s.heading * Math.PI) / 180;
@@ -622,7 +695,7 @@ export class HongqiaoTransitSimulator {
         roadIdx: trip.roadIdx,
         progress: trip.progress,
         dir: trip.dir,
-        speed: (trip.isAirportExpress ? 17.5 : 12.5) / BUS_CORRIDOR_LENGTHS[trip.roadIdx],
+        speed: (trip.isAirportExpress ? 17.5 : 12.5) / this.busCorridorLengths[trip.roadIdx],
         x: s.x + Math.cos(rad) * laneOffset,
         y: s.y - Math.sin(rad) * laneOffset,
         heading: trip.dir === 1 ? s.heading : (s.heading + 180) % 360,
@@ -634,7 +707,7 @@ export class HongqiaoTransitSimulator {
     for (const b of this.dispatchedBusTrips) {
       b.progress += b.dir * b.speed * dtSec;
       if (b.progress < -0.01 || b.progress > 1.01) continue;
-      const corridor = BUS_CORRIDORS[b.roadIdx];
+      const corridor = this.busCorridors[b.roadIdx];
       if (!corridor) continue;
       const s = samplePolyline(corridor, b.progress);
       const rad = (s.heading * Math.PI) / 180;
@@ -693,7 +766,8 @@ export class HongqiaoTransitSimulator {
     if (rowIdx < 0) return null;
     const row = rows[rowIdx];
     const roadIdx = pickRoadIdxForHub(row.hubId, rowIdx);
-    const corridor = BUS_CORRIDORS[roadIdx];
+    const corridor = this.busCorridors[roadIdx];
+    if (!corridor) return null;
     const p = 0.02;
     const s = samplePolyline(corridor, p);
     const rad = (s.heading * Math.PI) / 180;
@@ -713,7 +787,7 @@ export class HongqiaoTransitSimulator {
       roadIdx,
       progress: p,
       dir: 1,
-      speed: (row.isAirportExpress ? 17.5 : 12.5) / BUS_CORRIDOR_LENGTHS[roadIdx],
+      speed: (row.isAirportExpress ? 17.5 : 12.5) / this.busCorridorLengths[roadIdx],
       x: s.x + Math.cos(rad) * 2.2,
       y: s.y - Math.sin(rad) * 2.2,
       heading: s.heading,
@@ -724,8 +798,8 @@ export class HongqiaoTransitSimulator {
   }
 
   private seedRoads(): void {
-    for (let rIdx = 0; rIdx < ACTIVE_TRAFFIC_ROUTES.length; rIdx++) {
-      const route = ACTIVE_TRAFFIC_ROUTES[rIdx];
+    for (let rIdx = 0; rIdx < this.activeTrafficRoutes.length; rIdx++) {
+      const route = this.activeTrafficRoutes[rIdx];
       const count = Math.max(2, Math.min(6, Math.round(route.lengthM / 900) + (route.elevated ? 1 : 0)));
       const baseMs = route.elevated ? 20 : 12.5;
       for (let i = 0; i < count; i++) {
@@ -863,6 +937,7 @@ export class HongqiaoTransitSimulator {
         train.dwellRemainingSec -= dt;
         if (train.dwellRemainingSec <= 0) {
           train.status = 'DEPARTING';
+          this.onHsrDepartCallback?.(train);
         }
       } else {
         const distFromStation = Math.abs(train.progress - PLATFORM_STOP_PROGRESS);
@@ -911,7 +986,8 @@ export class HongqiaoTransitSimulator {
           : 'EW_GREEN';
 
     for (const car of this.roadVehicles) {
-      const route = ACTIVE_TRAFFIC_ROUTES[car.routeIdx];
+      const route = this.activeTrafficRoutes[car.routeIdx];
+      if (!route) continue;
       let paused = false;
       if (!car.elevated && this.trafficLightPhase !== 'NS_GREEN') {
         for (const tl of TRAFFIC_LIGHTS) {

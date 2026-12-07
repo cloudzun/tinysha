@@ -57,8 +57,29 @@ interface DiskCachePayload {
 
 const MCP_ENDPOINT = 'https://ai.variflight.com/servers/aviation/mcp';
 const LOCATION_CACHE_TTL_MS = 30 * 1000;
+const MAX_LOCATION_CACHE = 200;
 
 const locationCache = new Map<string, { ts: number; data: VariFlightLocation }>();
+
+function pruneLocationCache(now = Date.now()): void {
+  for (const [key, entry] of locationCache) {
+    if (now - entry.ts >= LOCATION_CACHE_TTL_MS) {
+      locationCache.delete(key);
+    }
+  }
+  while (locationCache.size >= MAX_LOCATION_CACHE) {
+    let oldestKey: string | undefined;
+    let oldestTs = Infinity;
+    for (const [key, entry] of locationCache) {
+      if (entry.ts < oldestTs) {
+        oldestTs = entry.ts;
+        oldestKey = key;
+      }
+    }
+    if (oldestKey === undefined) break;
+    locationCache.delete(oldestKey);
+  }
+}
 
 export function resolveVariFlightApiKey(rootDir: string, headerOverride?: string): string {
   if (headerOverride && headerOverride.trim()) {
@@ -527,8 +548,11 @@ export async function fetchAircraftRealtimeLocation(
   }
 
   const cached = locationCache.get(anum);
-  if (cached && Date.now() - cached.ts < LOCATION_CACHE_TTL_MS) {
-    return cached.data;
+  if (cached) {
+    if (Date.now() - cached.ts < LOCATION_CACHE_TTL_MS) {
+      return cached.data;
+    }
+    locationCache.delete(anum);
   }
 
   const text = await callVariFlightTool(apiKey, 'getRealtimeLocationByAnum', { anum });
@@ -556,6 +580,9 @@ export async function fetchAircraftRealtimeLocation(
     pic: typeof data.pic === 'string' ? data.pic : undefined,
   };
 
-  locationCache.set(anum, { ts: Date.now(), data: loc });
+  const now = Date.now();
+  locationCache.delete(anum);
+  pruneLocationCache(now);
+  locationCache.set(anum, { ts: now, data: loc });
   return loc;
 }

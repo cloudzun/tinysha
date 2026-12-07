@@ -1,5 +1,4 @@
 import osmHub from '../data/osm-hub-geometry.json';
-import osmRoadsRaw from '../data/osm-roads.json';
 
 export interface Point2D {
   x: number;
@@ -527,13 +526,10 @@ export const SKYBRIDGES: { from: Point2D; to: Point2D }[] = [
   { from: { x: -1255, y: -245 }, to: { x: -1235, y: -245 } },
 ];
 
-export const TRAFFIC_LIGHTS: Point2D[] =
-  Array.isArray(osmRoadsRaw.signals) && osmRoadsRaw.signals.length > 0
-    ? osmRoadsRaw.signals.map(([lat, lon]) => latLonToWorld(lat, lon))
-    : [
-        { x: -1150, y: 320 },
-        { x: -1150, y: -560 },
-      ];
+export const TRAFFIC_LIGHTS: Point2D[] = [
+  { x: -1150, y: 320 },
+  { x: -1150, y: -560 },
+];
 
 export type OsmRoadClass = 'motorway' | 'trunk' | 'ramp' | 'primary' | 'secondary' | 'tertiary';
 
@@ -561,36 +557,123 @@ export interface OsmRoadLabel {
   elevated: boolean;
 }
 
-export const OSM_ROADS: OsmRoadWay[] = (osmRoadsRaw.roads ?? []).map((r) => ({
-  id: r.id,
-  cls: r.cls as OsmRoadClass,
-  layer: Number(r.layer ?? 0),
-  oneway: Boolean((r as { oneway?: boolean }).oneway),
-  name: (r as { name?: string }).name ?? '',
-  points: r.points.map(([lat, lon]) => latLonToWorld(lat, lon)),
-}));
+interface OsmRoadsJsonPayload {
+  roads?: {
+    id: string;
+    cls: string;
+    layer?: number;
+    oneway?: boolean;
+    name?: string;
+    points: [number, number][];
+  }[];
+  trafficRoutes?: {
+    id: string;
+    name: string;
+    cls: string;
+    elevated?: boolean;
+    oneway?: boolean;
+    points: [number, number][];
+  }[];
+  labels?: {
+    name: string;
+    pos: [number, number];
+    elevated?: boolean;
+  }[];
+  busCorridors?: Record<string, [number, number][]>;
+  signals?: [number, number][];
+}
 
-export const OSM_TRAFFIC_ROUTES: OsmTrafficRoute[] = (osmRoadsRaw.trafficRoutes ?? []).map((tr) => ({
-  id: tr.id,
-  name: tr.name,
-  cls: tr.cls as OsmRoadClass,
-  elevated: Boolean(tr.elevated),
-  oneway: Boolean(tr.oneway),
-  points: tr.points.map(([lat, lon]) => latLonToWorld(lat, lon)),
-}));
+export const OSM_ROADS: OsmRoadWay[] = [];
 
-export const OSM_ROAD_LABELS: OsmRoadLabel[] = (osmRoadsRaw.labels ?? []).map((lb) => ({
-  name: lb.name,
-  pos: latLonToWorld(lb.pos[0], lb.pos[1]),
-  elevated: Boolean(lb.elevated),
-}));
+export const OSM_TRAFFIC_ROUTES: OsmTrafficRoute[] = [];
 
-export const OSM_BUS_CORRIDORS: Record<string, Point2D[]> = Object.fromEntries(
-  Object.entries(osmRoadsRaw.busCorridors ?? {}).map(([key, pts]) => [
-    key,
-    (pts as [number, number][]).map(([lat, lon]) => latLonToWorld(lat, lon)),
-  ]),
-);
+export const OSM_ROAD_LABELS: OsmRoadLabel[] = [];
+
+export const OSM_BUS_CORRIDORS: Record<string, Point2D[]> = {};
+
+let osmRoadsLoaded = false;
+let osmRoadsLoadPromise: Promise<boolean> | null = null;
+
+/** Returns whether the 211 KB OSM road network chunk has been loaded and projected into world coordinates. */
+export function isOsmRoadsLoaded(): boolean {
+  return osmRoadsLoaded;
+}
+
+/**
+ * Dynamically load and project `osm-roads.json` on demand (deduplicating concurrent calls).
+ * Populates `OSM_ROADS`, `OSM_TRAFFIC_ROUTES`, `OSM_ROAD_LABELS`, `OSM_BUS_CORRIDORS`, and `TRAFFIC_LIGHTS` in place.
+ * Resolves to `true` on initial load completion, or `false` if already loaded.
+ */
+export async function loadOsmRoadsAsync(): Promise<boolean> {
+  if (osmRoadsLoaded) return false;
+  if (osmRoadsLoadPromise) return osmRoadsLoadPromise;
+
+  osmRoadsLoadPromise = (async () => {
+    try {
+      const mod = await import('../data/osm-roads.json');
+      const raw = (mod.default ?? mod) as unknown as OsmRoadsJsonPayload;
+
+      if (osmRoadsLoaded) return false;
+
+      if (Array.isArray(raw.roads)) {
+        for (const r of raw.roads) {
+          OSM_ROADS.push({
+            id: r.id,
+            cls: r.cls as OsmRoadClass,
+            layer: Number(r.layer ?? 0),
+            oneway: Boolean(r.oneway),
+            name: r.name ?? '',
+            points: r.points.map(([lat, lon]) => latLonToWorld(lat, lon)),
+          });
+        }
+      }
+
+      if (Array.isArray(raw.trafficRoutes)) {
+        for (const tr of raw.trafficRoutes) {
+          OSM_TRAFFIC_ROUTES.push({
+            id: tr.id,
+            name: tr.name,
+            cls: tr.cls as OsmRoadClass,
+            elevated: Boolean(tr.elevated),
+            oneway: Boolean(tr.oneway),
+            points: tr.points.map(([lat, lon]) => latLonToWorld(lat, lon)),
+          });
+        }
+      }
+
+      if (Array.isArray(raw.labels)) {
+        for (const lb of raw.labels) {
+          OSM_ROAD_LABELS.push({
+            name: lb.name,
+            pos: latLonToWorld(lb.pos[0], lb.pos[1]),
+            elevated: Boolean(lb.elevated),
+          });
+        }
+      }
+
+      if (raw.busCorridors && typeof raw.busCorridors === 'object') {
+        for (const [key, pts] of Object.entries(raw.busCorridors)) {
+          OSM_BUS_CORRIDORS[key] = pts.map(([lat, lon]) => latLonToWorld(lat, lon));
+        }
+      }
+
+      if (Array.isArray(raw.signals) && raw.signals.length > 0) {
+        TRAFFIC_LIGHTS.splice(
+          0,
+          TRAFFIC_LIGHTS.length,
+          ...raw.signals.map(([lat, lon]) => latLonToWorld(lat, lon)),
+        );
+      }
+
+      osmRoadsLoaded = true;
+      return true;
+    } finally {
+      osmRoadsLoadPromise = null;
+    }
+  })();
+
+  return osmRoadsLoadPromise;
+}
 
 export interface MetroLineSpec {
   id: string;
@@ -834,8 +917,76 @@ export const RAIL_TRACKS: RailTrackSpec[] = Array.from({ length: 16 }, (_, idx) 
   };
 });
 
+export interface CloverHallSpec {
+  center: Point2D;
+  radius: number;
+  petalAngleDeg: number[];
+  label: string;
+}
+
+/**
+ * National Exhibition and Convention Center (Shanghai "Four-Leaf Clover"),
+ * ~1.5 km west of Shanghai Hongqiao Railway Station (31.1904° N, 121.3005° E).
+ */
+export const NECC_CLOVER: CloverHallSpec = {
+  center: latLonToWorld(31.1904, 121.3005),
+  radius: 255,
+  petalAngleDeg: [45, 135, 225, 315],
+  label: '国家会展中心（四叶草）',
+};
+
+/**
+ * Representative building footprints in the Hongqiao CBD Core Area
+ * (Shenchang Rd / Suhong Rd / Zhouhong Rd / Shenhong Rd, west of Hongqiao Station).
+ * Coordinates `(x, y)` denote block centers in world meters; `w`, `h` are dimensions in meters.
+ */
+export const CBD_BLOCKS: {
+  name: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  angleDeg?: number;
+}[] = [
+  { name: '虹桥天地', x: -2220, y: -260, w: 170, h: 120, angleDeg: -4 },
+  { name: '虹桥天地南区', x: -2230, y: -475, w: 165, h: 115, angleDeg: -4 },
+  { name: '虹桥万科中心', x: -2210, y: 120, w: 175, h: 130, angleDeg: -4 },
+  { name: '龙湖虹桥天街', x: -2510, y: -430, w: 210, h: 155, angleDeg: -4 },
+  { name: '虹桥绿谷', x: -2520, y: -150, w: 205, h: 145, angleDeg: -4 },
+  { name: '虹桥汇', x: -2490, y: 155, w: 185, h: 135, angleDeg: -4 },
+  { name: '虹桥正荣中心', x: -2360, y: 455, w: 180, h: 125, angleDeg: -3 },
+  { name: '虹桥协信中心', x: -2140, y: 540, w: 165, h: 130, angleDeg: -3 },
+  { name: '虹桥新地中心', x: -2380, y: -735, w: 185, h: 120, angleDeg: -4 },
+];
+
+/** Shanghai Bus 71 Medium-Capacity BRT dedicated corridor (Yan'an W Rd / Huqingping Hwy / Shenkun Rd Hub). */
+export const BRT71_CORRIDOR: { name: string; points: Point2D[] } = {
+  name: '71 路中运量专用道（延安西路 — 申昆路枢纽）',
+  points: [
+    { x: 1960, y: -1160 },
+    { x: 1620, y: -1460 },
+    { x: 1180, y: -1690 },
+    { x: 520, y: -1990 },
+    { x: -180, y: -2110 },
+    { x: -860, y: -2140 },
+    { x: -1020, y: -1860 },
+    { x: -1185, y: -1440 },
+    { x: -1245, y: -960 },
+    { x: -1260, y: -460 },
+    { x: -1275, y: -180 },
+  ],
+};
+
 export interface EasterEggLandmark {
-  id: 'spotters' | 'old-tower' | 'taxi-queue' | 'c919-hero' | 'fbo-base';
+  id:
+    | 'spotters'
+    | 'old-tower'
+    | 'taxi-queue'
+    | 'c919-hero'
+    | 'fbo-base'
+    | 'necc-clover'
+    | 'sync-shot'
+    | 'airport-link';
   title: string;
   subtitle: string;
   description: string;
@@ -888,6 +1039,33 @@ export const EASTER_EGGS: EasterEggLandmark[] = [
       '中国内地最繁忙的公务机运营基地之一！湾流 G650ER、庞巴迪环球快车等公务机停靠于此，拥有独立候机楼与机库。',
     pos: { x: -765, y: -1320 },
     radius: 60,
+  },
+  {
+    id: 'necc-clover',
+    title: '国家会展中心 · 四叶草',
+    subtitle: '进博会主会场 · 虹桥西侧标志性地标',
+    description:
+      '中国国际进口博览会永久主会场！标志性的“四叶草”四叶展馆坐落于虹桥火车站正西侧约 1.5 公里，经由地铁 2 号线及地下通廊与虹桥综合交通枢纽直线相连。',
+    pos: { x: NECC_CLOVER.center.x, y: NECC_CLOVER.center.y },
+    radius: 180,
+  },
+  {
+    id: 'sync-shot',
+    title: '空铁同框黄金机位',
+    subtitle: '双跑道起降 × 复兴号高铁同屏交汇',
+    description:
+      '上海虹桥独一无二的交通奇观！当东/西跑道航班进近接地或离场拉起的同时，CR400AF 复兴号动车组正高速驶出虹桥站咽喉区，触发空铁同框瞬间即可自动解锁。',
+    pos: { x: -940, y: 620 },
+    radius: 70,
+  },
+  {
+    id: 'airport-link',
+    title: '上海机场联络线',
+    subtitle: '市域 C 型动车 · 40 分钟直达浦东国际机场',
+    description:
+      '连接上海虹桥与浦东两大国际航空枢纽的高速市域铁路！市域 C 型动车组以最高 160 km/h 疾驰，约 40 分钟即可跨城直达浦东国际机场。点击市域机场线或对应车站解锁。',
+    pos: { x: POI_METRO_T2.x, y: POI_METRO_T2.y - 52 },
+    radius: 65,
   },
 ];
 

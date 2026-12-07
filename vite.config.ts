@@ -70,10 +70,80 @@ function serveStaticDataJson(
   });
 }
 
+interface RateLimitRequest {
+  headers?: Record<string, string | string[] | undefined>;
+  socket?: { remoteAddress?: string };
+}
+
+interface RateLimitResponse {
+  statusCode: number;
+  setHeader: (name: string, value: string) => void;
+  end: (body?: string) => void;
+}
+
+const RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const MAX_RATE_LIMIT_IPS = 1000;
+
+function getClientIp(req: RateLimitRequest): string {
+  const xff = req.headers?.['x-forwarded-for'];
+  const rawXff = Array.isArray(xff) ? xff[0] : xff;
+  if (typeof rawXff === 'string' && rawXff.trim()) {
+    const first = rawXff.split(',')[0]?.trim();
+    if (first) return first;
+  }
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function createRateLimiter(maxRequests: number, windowMs: number) {
+  const hits = new Map<string, number[]>();
+
+  return (req: RateLimitRequest, res: RateLimitResponse): boolean => {
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    const ip = getClientIp(req);
+
+    if (hits.size > MAX_RATE_LIMIT_IPS) {
+      for (const [key, timestamps] of hits) {
+        const recent = timestamps.filter((ts) => ts > cutoff);
+        if (recent.length === 0) {
+          hits.delete(key);
+        } else {
+          hits.set(key, recent);
+        }
+      }
+    }
+
+    const existing = hits.get(ip);
+    const recent = existing ? existing.filter((ts) => ts > cutoff) : [];
+
+    if (recent.length >= maxRequests) {
+      hits.set(ip, recent);
+      const retryAfterMs = Math.max(1000, recent[0] + windowMs - now);
+      const retryAfterSec = Math.ceil(retryAfterMs / 1000);
+      res.statusCode = 429;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.end(JSON.stringify({ error: '请求过于频繁，请稍后再试' }));
+      return false;
+    }
+
+    recent.push(now);
+    hits.set(ip, recent);
+    return true;
+  };
+}
+
 function tinyShaProxyPlugin(): Plugin {
   let cache: CachedMetar | null = null;
   const CACHE_TTL_MS = 5 * 60 * 1000;
   const rootDir = process.cwd();
+
+  const metarLimiter = createRateLimiter(30, RATE_LIMIT_WINDOW_MS);
+  const variflightShaLimiter = createRateLimiter(20, RATE_LIMIT_WINDOW_MS);
+  const variflightLocationLimiter = createRateLimiter(30, RATE_LIMIT_WINDOW_MS);
+  const readsbLimiter = createRateLimiter(60, RATE_LIMIT_WINDOW_MS);
+  const fr24Limiter = createRateLimiter(20, RATE_LIMIT_WINDOW_MS);
 
   return {
     name: 'tinysha-api-proxies',
@@ -91,7 +161,9 @@ function tinyShaProxyPlugin(): Plugin {
       );
 
       // 1. Live ZSSS METAR proxy
-      server.middlewares.use('/api/metar', async (_req, res) => {
+      server.middlewares.use('/api/metar', async (req, res) => {
+        if (!metarLimiter(req, res)) return;
+
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
 
@@ -145,6 +217,8 @@ function tinyShaProxyPlugin(): Plugin {
 
       // 2. VariFlight AI Open Platform: SHA real-time schedule & status (20-min disk cache)
       server.middlewares.use('/api/variflight/sha', async (req, res) => {
+        if (!variflightShaLimiter(req, res)) return;
+
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
 
@@ -180,6 +254,8 @@ function tinyShaProxyPlugin(): Plugin {
 
       // 3. VariFlight AI Open Platform: Real-time aircraft GPS by tail number (30s cache)
       server.middlewares.use('/api/variflight/location', async (req, res) => {
+        if (!variflightLocationLimiter(req, res)) return;
+
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
 
@@ -211,6 +287,8 @@ function tinyShaProxyPlugin(): Plugin {
 
       // 4. Local RTL-SDR readsb / dump1090 proxy (LAN & localhost only)
       server.middlewares.use('/api/readsb', async (req, res) => {
+        if (!readsbLimiter(req, res)) return;
+
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
 
@@ -248,6 +326,8 @@ function tinyShaProxyPlugin(): Plugin {
 
       // 5. Flightradar24 Commercial API proxy (requires user's own API token)
       server.middlewares.use('/api/fr24', async (req, res) => {
+        if (!fr24Limiter(req, res)) return;
+
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
 
@@ -307,4 +387,7 @@ function tinyShaProxyPlugin(): Plugin {
 export default defineConfig({
   base: './',
   plugins: [tinyShaProxyPlugin()],
+  build: {
+    chunkSizeWarningLimit: 600,
+  },
 });
