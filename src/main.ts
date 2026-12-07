@@ -1,14 +1,17 @@
 import './style.css';
 import { AirfieldSoundscape } from './audio/soundscape';
+import { getBusBoardRows } from './data/busSchedule';
+import { fetchAohTimetable, getHsrBoardRows, type AohTrainLite } from './data/hsrTrains';
 import { LiveSourceManager, loadDataSourceConfig } from './data/liveSources';
 import { fetchZsssMetar, type MetarData, type RunwayFlow } from './data/metar';
+import { getMetroStationBoard } from './data/metroSchedule';
 import type { AircraftState } from './data/provider';
+import type { FidsFlightRow } from './data/schedule';
 import { fetchTailLocation, type VariFlightLocation } from './data/variflight';
 import { HongqiaoRenderer, type PickedEntity } from './render/renderer';
 import type { TimeOfDayMode } from './render/theme';
 import { HongqiaoFlightSimulator } from './sim/flightSim';
 import { HongqiaoTransitSimulator } from './sim/transitSim';
-import type { FidsFlightRow } from './data/schedule';
 import { TinyShaHud } from './ui/hud';
 import { ARP_LAT, ARP_LON, CAMERA_PRESETS, EASTER_EGGS } from './world/hongqiaoMap';
 
@@ -33,6 +36,18 @@ let selectedType: PickedEntity['kind'] | null = null;
 const discoveredEggs = new Set<string>();
 let lastTailGps: { aircraftId: string; loc: VariFlightLocation; distanceKm: number; onMap: boolean } | null = null;
 let gpsLoadingId: string | null = null;
+let hsrSnapshotDate = '';
+let hsrTotalCount = transitSim.getHsrScheduleRecords().length;
+let hsrScheduleMap = new Map<string, AohTrainLite>(
+  transitSim.getHsrScheduleRecords().map((t) => [t.trainCode, t]),
+);
+
+void fetchAohTimetable().then((snap) => {
+  transitSim.applyHsrTimetable(snap.trains);
+  hsrSnapshotDate = snap.date;
+  hsrTotalCount = snap.totalCount;
+  hsrScheduleMap = new Map(snap.trains.map((t) => [t.trainCode, t]));
+});
 
 function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6371;
@@ -71,6 +86,14 @@ function resolveSelectedEntity(): PickedEntity | null {
   if (selectedType === 'hsr') {
     const tr = transitSim.hsrTrains.find((t) => t.id === selectedEntityId);
     return tr ? { kind: 'hsr', train: tr } : null;
+  }
+  if (selectedType === 'metro') {
+    const m = transitSim.metroTrains.find((t) => t.id === selectedEntityId);
+    return m ? { kind: 'metro', train: m } : null;
+  }
+  if (selectedType === 'bus') {
+    const b = transitSim.hubBuses.find((bus) => bus.id === selectedEntityId);
+    return b ? { kind: 'bus', bus: b } : null;
   }
   if (selectedType === 'egg') {
     const egg = EASTER_EGGS.find((e) => e.id === selectedEntityId);
@@ -140,6 +163,21 @@ const hud = new TinyShaHud(
         selectedEntityId = tr.id;
         selectedType = 'hsr';
         renderer.setCameraTarget(tr.x, tr.y, Math.max(renderer.camera.zoom, 0.72), tr.id);
+        return;
+      }
+      const mt = transitSim.metroTrains.find((m) => m.id === targetId);
+      if (mt) {
+        showMetro = true;
+        selectedEntityId = mt.id;
+        selectedType = 'metro';
+        renderer.setCameraTarget(mt.x, mt.y, Math.max(renderer.camera.zoom, 0.62), mt.id);
+        return;
+      }
+      const bs = transitSim.hubBuses.find((b) => b.id === targetId);
+      if (bs) {
+        selectedEntityId = bs.id;
+        selectedType = 'bus';
+        renderer.setCameraTarget(bs.x, bs.y, Math.max(renderer.camera.zoom, 0.78), bs.id);
       }
     },
     onSelectFidsFlight: (row) => {
@@ -160,6 +198,44 @@ const hud = new TinyShaHud(
       }
     },
     onFidsOpen: () => visibleFidsRows(true),
+    onSelectHsrTrain: (trainCode) => {
+      const train = transitSim.dispatchHsrTrain(trainCode);
+      if (train) {
+        selectedEntityId = train.id;
+        selectedType = 'hsr';
+        renderer.setCameraTarget(train.x, train.y, Math.max(renderer.camera.zoom, 0.72), train.id);
+        hud.showToast(`🚄 已定位 ${train.trainNo} 次（${train.platform} · ${train.carCount}编组）`);
+      } else {
+        hud.showToast(`暂未调度到车次 ${trainCode}`);
+      }
+    },
+    onSelectMetroLine: (lineId) => {
+      showMetro = true;
+      const train = transitSim.focusMetroLine(lineId);
+      if (train) {
+        selectedEntityId = train.id;
+        selectedType = 'metro';
+        renderer.setCameraTarget(train.x, train.y, Math.max(renderer.camera.zoom, 0.62), train.id);
+        hud.showToast(`🚇 已开启地下透视并追踪 ${train.lineName}`);
+      } else {
+        hud.showToast(`当前线路暂无在线列车`);
+      }
+    },
+    onSelectBusRoute: (routeId) => {
+      const bus = transitSim.focusBusRoute(routeId);
+      if (bus) {
+        selectedEntityId = bus.id;
+        selectedType = 'bus';
+        renderer.setCameraTarget(bus.x, bus.y, Math.max(renderer.camera.zoom, 0.78), bus.id);
+        hud.showToast(`🚌 已定位 ${bus.routeNo}（${bus.hubName}）`);
+      } else {
+        hud.showToast(`当前时段该线路暂无在线班车`);
+      }
+    },
+    onGetHsrRows: () => getHsrBoardRows(transitSim.getHsrScheduleRecords()),
+    onGetHsrScheduleMap: () => hsrScheduleMap,
+    onGetMetroRows: () => getMetroStationBoard(),
+    onGetBusRows: () => getBusBoardRows(),
     onToggleFollow: (entityId) => {
       if (renderer.camera.followEntityId === entityId) {
         renderer.camera.followEntityId = null;
@@ -254,6 +330,10 @@ const hud = new TinyShaHud(
     dispatchLogs: flightSim.getDispatchLogs(),
     aircraftCount: activeAircraftList().length,
     hsrCount: transitSim.hsrTrains.length,
+    metroCount: transitSim.metroTrains.length,
+    busCount: transitSim.hubBuses.length,
+    hsrSnapshotDate,
+    hsrTotalCount,
     fidsRows: [],
     hasVariFlightSchedule: flightSim.hasVariFlightSchedule(),
     lastTailGps,
@@ -308,6 +388,7 @@ canvas.addEventListener('pointerup', (e) => {
       e.clientY - rect.top,
       activeAircraftList(),
       transitSim,
+      showMetro,
     );
     if (picked) {
       if (picked.kind === 'aircraft') {
@@ -322,6 +403,12 @@ canvas.addEventListener('pointerup', (e) => {
       } else if (picked.kind === 'hsr') {
         selectedEntityId = picked.train.id;
         selectedType = 'hsr';
+      } else if (picked.kind === 'metro') {
+        selectedEntityId = picked.train.id;
+        selectedType = 'metro';
+      } else if (picked.kind === 'bus') {
+        selectedEntityId = picked.bus.id;
+        selectedType = 'bus';
       } else {
         selectedEntityId = picked.egg.id;
         selectedType = 'egg';
@@ -431,6 +518,10 @@ function tick(now: number): void {
       dispatchLogs: flightSim.getDispatchLogs(),
       aircraftCount: aircraft.length,
       hsrCount: transitSim.hsrTrains.length,
+      metroCount: transitSim.metroTrains.length,
+      busCount: transitSim.hubBuses.length,
+      hsrSnapshotDate,
+      hsrTotalCount,
       fidsRows: visibleFidsRows(),
       hasVariFlightSchedule: flightSim.hasVariFlightSchedule(),
       lastTailGps,

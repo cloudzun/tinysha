@@ -42,6 +42,34 @@ function isAllowedLocalHost(hostname: string): boolean {
   return false;
 }
 
+function serveStaticDataJson(
+  server: { middlewares: { use: (route: string, fn: (req: unknown, res: { statusCode: number; setHeader: (k: string, v: string) => void; end: (body?: string) => void }) => void) => void } },
+  routePath: string,
+  filePath: string,
+): void {
+  server.middlewares.use(routePath, (_req, res) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      if (!fs.existsSync(filePath)) {
+        res.statusCode = 404;
+        res.end(JSON.stringify({ error: `Missing static data file: ${path.basename(filePath)}` }));
+        return;
+      }
+      const content = fs.readFileSync(filePath, 'utf-8');
+      res.statusCode = 200;
+      res.end(content);
+    } catch (err) {
+      res.statusCode = 500;
+      res.end(
+        JSON.stringify({
+          error: err instanceof Error ? err.message : `Failed to read ${path.basename(filePath)}`,
+        }),
+      );
+    }
+  });
+}
+
 function tinyShaProxyPlugin(): Plugin {
   let cache: CachedMetar | null = null;
   const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -50,6 +78,18 @@ function tinyShaProxyPlugin(): Plugin {
   return {
     name: 'tinysha-api-proxies',
     configureServer(server) {
+      // 0. Static sample JSON snapshots in dev
+      serveStaticDataJson(
+        server,
+        '/data/sample-aoh-trains-lite.json',
+        path.join(rootDir, 'data', 'sample-aoh-trains-lite.json'),
+      );
+      serveStaticDataJson(
+        server,
+        '/data/sample-sha-flights.json',
+        path.join(rootDir, 'data', 'sample-sha-flights.json'),
+      );
+
       // 1. Live ZSSS METAR proxy
       server.middlewares.use('/api/metar', async (_req, res) => {
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -252,11 +292,13 @@ function tinyShaProxyPlugin(): Plugin {
       });
     },
     closeBundle() {
-      const srcSnapshot = path.join(rootDir, 'data', 'sample-sha-flights.json');
-      if (fs.existsSync(srcSnapshot)) {
-        const destDir = path.join(rootDir, 'dist', 'data');
-        fs.mkdirSync(destDir, { recursive: true });
-        fs.copyFileSync(srcSnapshot, path.join(destDir, 'sample-sha-flights.json'));
+      const destDir = path.join(rootDir, 'dist', 'data');
+      for (const filename of ['sample-sha-flights.json', 'sample-aoh-trains-lite.json']) {
+        const srcFile = path.join(rootDir, 'data', filename);
+        if (fs.existsSync(srcFile)) {
+          fs.mkdirSync(destDir, { recursive: true });
+          fs.copyFileSync(srcFile, path.join(destDir, filename));
+        }
       }
     },
   };

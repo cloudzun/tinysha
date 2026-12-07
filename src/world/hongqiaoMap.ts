@@ -1,3 +1,5 @@
+import osmHub from '../data/osm-hub-geometry.json';
+
 export interface Point2D {
   x: number;
   y: number;
@@ -23,6 +25,79 @@ export function worldToLatLon(x: number, y: number): { lat: number; lon: number 
     lon: ARP_LON + x / METERS_PER_DEG_LON,
   };
 }
+
+export interface OsmBuildingPolygon {
+  id: string;
+  kind: 'terminal' | 'station' | 'canopy' | 'hub' | 'bus_station' | 'hangar' | 'tower' | 'fbo';
+  name: string;
+  areaM2: number;
+  rings: Point2D[][];
+  holes: Point2D[][];
+}
+
+type OsmBuildingKind = OsmBuildingPolygon['kind'];
+
+export const OSM_BUILDINGS: OsmBuildingPolygon[] = osmHub.buildings.map((b) => ({
+  id: b.id,
+  kind: b.kind as OsmBuildingKind,
+  name: b.name,
+  areaM2: b.areaM2,
+  rings: b.rings.map((ring) => ring.map(([lat, lon]) => latLonToWorld(lat, lon))),
+  holes: ((b.holes ?? []) as number[][][]).map((hole) =>
+    hole.map(([lat, lon]) => latLonToWorld(lat, lon)),
+  ),
+}));
+
+export interface OsmRailSegment {
+  id: string;
+  kind: 'hsr_main' | 'hsr_platform' | 'hsr_yard';
+  points: Point2D[];
+}
+
+export const OSM_RAIL_LINES: OsmRailSegment[] = osmHub.railLines.map((seg) => ({
+  id: seg.id,
+  kind: seg.kind as OsmRailSegment['kind'],
+  points: seg.points.map(([lat, lon]) => latLonToWorld(lat, lon)),
+}));
+
+export interface BusHubSpec {
+  id: 'EAST_HUB' | 'WEST_HUB' | 'T1_STOP';
+  name: string;
+  shortLabel: string;
+  pos: Point2D;
+  color: string;
+}
+
+const POI_EAST_BUS = latLonToWorld(osmHub.transitPois.eastBusHub[0], osmHub.transitPois.eastBusHub[1]);
+const POI_WEST_BUS = latLonToWorld(osmHub.transitPois.westBusHub[0], osmHub.transitPois.westBusHub[1]);
+const POI_T1_BUS = latLonToWorld(osmHub.transitPois.t1BusStop[0], osmHub.transitPois.t1BusStop[1]);
+const POI_METRO_AOH = latLonToWorld(osmHub.transitPois.metroStationAoh[0], osmHub.transitPois.metroStationAoh[1]);
+const POI_METRO_T2 = latLonToWorld(osmHub.transitPois.metroStationT2[0], osmHub.transitPois.metroStationT2[1]);
+const POI_METRO_T1 = latLonToWorld(osmHub.transitPois.metroStationT1[0], osmHub.transitPois.metroStationT1[1]);
+
+export const BUS_HUBS: BusHubSpec[] = [
+  {
+    id: 'EAST_HUB',
+    name: '虹桥东交通中心',
+    shortLabel: '东交通中心',
+    pos: POI_EAST_BUS,
+    color: '#10B981',
+  },
+  {
+    id: 'WEST_HUB',
+    name: '虹桥西交通中心',
+    shortLabel: '西交通中心',
+    pos: POI_WEST_BUS,
+    color: '#22C55E',
+  },
+  {
+    id: 'T1_STOP',
+    name: 'T1 航站楼公交站',
+    shortLabel: 'T1公交站',
+    pos: POI_T1_BUS,
+    color: '#60A5FA',
+  },
+];
 
 export interface RunwaySpec {
   id: string;
@@ -75,40 +150,64 @@ export const APRONS: ApronPolygon[] = [
     id: 't2-apron',
     surface: 'concrete',
     points: [
-      { x: -860, y: 740 },
-      { x: -490, y: 740 },
-      { x: -460, y: -1160 },
-      { x: -860, y: -1160 },
+      { x: -1010, y: 740 },
+      { x: -445, y: 740 },
+      { x: -445, y: -1150 },
+      { x: -980, y: -1150 },
+      { x: -980, y: -470 },
+      { x: -910, y: -370 },
+      { x: -910, y: 120 },
+      { x: -1010, y: 220 },
     ],
   },
   {
     id: 't2-remote-north',
     surface: 'concrete',
     points: [
-      { x: -890, y: 1180 },
-      { x: -490, y: 1180 },
-      { x: -490, y: 740 },
-      { x: -890, y: 740 },
+      { x: -960, y: 1180 },
+      { x: -445, y: 1180 },
+      { x: -445, y: 740 },
+      { x: -960, y: 740 },
     ],
   },
   {
     id: 't1-apron',
     surface: 'concrete',
     points: [
-      { x: 350, y: 460 },
-      { x: 740, y: 460 },
-      { x: 760, y: -920 },
-      { x: 350, y: -920 },
+      { x: 340, y: 480 },
+      { x: 675, y: 480 },
+      { x: 695, y: -620 },
+      { x: 340, y: -620 },
+    ],
+  },
+  {
+    id: 'east-fbo-apron',
+    surface: 'concrete',
+    points: [
+      { x: 350, y: -620 },
+      { x: 745, y: -620 },
+      { x: 745, y: -1120 },
+      { x: 350, y: -1120 },
+    ],
+  },
+  {
+    id: 'east-hangar-apron',
+    surface: 'concrete',
+    points: [
+      { x: 340, y: 1340 },
+      { x: 1080, y: 1340 },
+      { x: 1080, y: 660 },
+      { x: 340, y: 660 },
     ],
   },
   {
     id: 'fbo-apron',
     surface: 'concrete',
     points: [
-      { x: -860, y: -1170 },
-      { x: -595, y: -1170 },
-      { x: -595, y: -1440 },
-      { x: -860, y: -1440 },
+      { x: -880, y: -1160 },
+      { x: -550, y: -1160 },
+      { x: -550, y: -1418 },
+      { x: -880, y: -1418 },
     ],
   },
 ];
@@ -122,108 +221,70 @@ export interface BuildingFootprint {
 }
 
 export const BUILDINGS: BuildingFootprint[] = [
-  // Terminal 2 Main Building
+  // Terminal 2 Main Building (aligned to OSM relation/21913345)
   {
     id: 't2-main',
     label: 'T2 航站楼',
     kind: 'terminal',
     heightFactor: 1.0,
     points: [
-      { x: -1020, y: 310 },
-      { x: -835, y: 310 },
-      { x: -835, y: -750 },
-      { x: -1020, y: -750 },
+      { x: -1255, y: -119 },
+      { x: -1060, y: -110 },
+      { x: -1006, y: -50 },
+      { x: -1016, y: 199 },
+      { x: -998, y: 367 },
+      { x: -867, y: 104 },
+      { x: -582, y: 118 },
+      { x: -580, y: 80 },
+      { x: -895, y: -13 },
+      { x: -879, y: -357 },
+      { x: -557, y: -420 },
+      { x: -555, y: -457 },
+      { x: -841, y: -471 },
+      { x: -953, y: -594 },
+      { x: -954, y: -745 },
+      { x: -1008, y: -491 },
+      { x: -1013, y: -312 },
+      { x: -1248, y: -285 },
     ],
   },
-  // T2 North Concourse Pier
-  {
-    id: 't2-pier-n',
-    label: 'T2 北指廊',
-    kind: 'terminal',
-    heightFactor: 0.8,
-    points: [
-      { x: -865, y: 690 },
-      { x: -785, y: 690 },
-      { x: -785, y: 240 },
-      { x: -865, y: 240 },
-    ],
-  },
-  // T2 Center Pier
-  {
-    id: 't2-pier-c',
-    label: 'T2 中央指廊',
-    kind: 'terminal',
-    heightFactor: 0.85,
-    points: [
-      { x: -855, y: 150 },
-      { x: -775, y: 150 },
-      { x: -775, y: -590 },
-      { x: -855, y: -590 },
-    ],
-  },
-  // T2 South Concourse Pier
-  {
-    id: 't2-pier-s',
-    label: 'T2 南指廊',
-    kind: 'terminal',
-    heightFactor: 0.8,
-    points: [
-      { x: -865, y: -670 },
-      { x: -785, y: -670 },
-      { x: -785, y: -1100 },
-      { x: -865, y: -1100 },
-    ],
-  },
-  // Hongqiao Transportation Center (GTC) connecting Rail & T2
+  // Hongqiao Transportation Center / Airport Link Hub (aligned to OSM way/449054625)
   {
     id: 'gtc-hub',
     label: '虹桥交通中心',
     kind: 'hub',
     heightFactor: 0.65,
     points: [
-      { x: -1385, y: 95 },
-      { x: -1030, y: 95 },
-      { x: -1030, y: -535 },
-      { x: -1385, y: -535 },
+      { x: -1487, y: -121 },
+      { x: -1250, y: -121 },
+      { x: -1250, y: -292 },
+      { x: -1487, y: -292 },
     ],
   },
-  // Shanghai Hongqiao Railway Station Main Canopy
+  // Shanghai Hongqiao Railway Station Main Canopy (aligned to OSM canopies & way/70364443)
   {
     id: 'rail-station',
     label: '上海虹桥站',
     kind: 'station',
     heightFactor: 1.15,
     points: [
-      { x: -1940, y: 240 },
-      { x: -1440, y: 240 },
-      { x: -1440, y: -680 },
-      { x: -1940, y: -680 },
+      { x: -1883, y: 29 },
+      { x: -1510, y: 29 },
+      { x: -1502, y: -475 },
+      { x: -1877, y: -475 },
     ],
   },
-  // Terminal 1 Building A (North Wing)
+  // Terminal 1 Building (aligned to OSM way/93184730)
   {
     id: 't1-a',
-    label: 'T1 A楼',
+    label: 'T1 航站楼',
     kind: 'terminal',
     heightFactor: 0.85,
     points: [
-      { x: 695, y: 290 },
-      { x: 855, y: 290 },
-      { x: 875, y: -110 },
-      { x: 705, y: -110 },
-    ],
-  },
-  // Terminal 1 Building B (South Wing)
-  {
-    id: 't1-b',
-    label: 'T1 B楼',
-    kind: 'terminal',
-    heightFactor: 0.85,
-    points: [
-      { x: 705, y: -180 },
-      { x: 875, y: -180 },
-      { x: 850, y: -620 },
-      { x: 690, y: -620 },
+      { x: 674, y: -20 },
+      { x: 1010, y: -20 },
+      { x: 990, y: -444 },
+      { x: 674, y: -444 },
     ],
   },
   // Historic & Main ATC Tower near T1
@@ -252,32 +313,32 @@ export const BUILDINGS: BuildingFootprint[] = [
       { x: -120, y: -20 },
     ],
   },
-  // Hongqiao Business Aviation Base (FBO) Hangar
+  // China Eastern Hangar near FBO (aligned to OSM way/327613444)
   {
     id: 'fbo-hangar',
-    label: '公务机 FBO',
+    label: '东航机库 / 公务机',
     kind: 'service',
     heightFactor: 0.75,
     points: [
-      { x: -960, y: -1210 },
-      { x: -845, y: -1210 },
-      { x: -845, y: -1410 },
-      { x: -960, y: -1410 },
+      { x: -647, y: -1420 },
+      { x: -549, y: -1420 },
+      { x: -549, y: -1573 },
+      { x: -647, y: -1573 },
     ],
   },
 ];
 
 export const GTC_SKYLIGHTS: { x: number; y: number; w: number; h: number }[] = [
-  { x: -1330, y: -70, w: 240, h: 90 },
-  { x: -1330, y: -260, w: 240, h: 110 },
-  { x: -1330, y: -470, w: 240, h: 90 },
+  { x: -1450, y: -165, w: 165, h: 32 },
+  { x: -1450, y: -215, w: 165, h: 32 },
+  { x: -1450, y: -265, w: 165, h: 32 },
 ];
 
 export const SKYBRIDGES: { from: Point2D; to: Point2D }[] = [
-  { from: { x: -1440, y: -120 }, to: { x: -1385, y: -120 } },
-  { from: { x: -1440, y: -320 }, to: { x: -1385, y: -320 } },
-  { from: { x: -1030, y: -120 }, to: { x: -1020, y: -120 } },
-  { from: { x: -1030, y: -320 }, to: { x: -1020, y: -320 } },
+  { from: { x: -1505, y: -165 }, to: { x: -1485, y: -165 } },
+  { from: { x: -1505, y: -245 }, to: { x: -1485, y: -245 } },
+  { from: { x: -1255, y: -165 }, to: { x: -1235, y: -165 } },
+  { from: { x: -1255, y: -245 }, to: { x: -1235, y: -245 } },
 ];
 
 export const TRAFFIC_LIGHTS: Point2D[] = [
@@ -300,15 +361,15 @@ export const METRO_LINES: MetroLineSpec[] = [
     name: '地铁 2 号线',
     color: '#97D700',
     path: [
-      { x: -2900, y: -185 },
-      { x: -1690, y: -185 },
-      { x: -940, y: -185 },
-      { x: -100, y: -185 },
+      { x: -2950, y: -230 },
+      POI_METRO_AOH,
+      POI_METRO_T2,
+      { x: -200, y: -185 },
       { x: 1650, y: -140 },
     ],
     stations: [
-      { name: '虹桥火车站', pos: { x: -1690, y: -185 } },
-      { name: '虹桥2号航站楼', pos: { x: -940, y: -185 } },
+      { name: '虹桥火车站', pos: POI_METRO_AOH },
+      { name: '虹桥2号航站楼', pos: POI_METRO_T2 },
     ],
   },
   {
@@ -316,16 +377,17 @@ export const METRO_LINES: MetroLineSpec[] = [
     name: '地铁 10 号线',
     color: '#C1A7E2',
     path: [
-      { x: -2900, y: -255 },
-      { x: -1690, y: -255 },
-      { x: -940, y: -255 },
-      { x: 750, y: -255 },
-      { x: 1650, y: -280 },
+      { x: -2950, y: -258 },
+      { x: POI_METRO_AOH.x, y: POI_METRO_AOH.y - 26 },
+      { x: POI_METRO_T2.x, y: POI_METRO_T2.y - 26 },
+      { x: -200, y: -360 },
+      POI_METRO_T1,
+      { x: 1650, y: -490 },
     ],
     stations: [
-      { name: '虹桥火车站', pos: { x: -1690, y: -255 } },
-      { name: '虹桥2号航站楼', pos: { x: -940, y: -255 } },
-      { name: '虹桥1号航站楼', pos: { x: 750, y: -255 } },
+      { name: '虹桥火车站', pos: { x: POI_METRO_AOH.x, y: POI_METRO_AOH.y - 26 } },
+      { name: '虹桥2号航站楼', pos: { x: POI_METRO_T2.x, y: POI_METRO_T2.y - 26 } },
+      { name: '虹桥1号航站楼', pos: POI_METRO_T1 },
     ],
   },
   {
@@ -333,11 +395,13 @@ export const METRO_LINES: MetroLineSpec[] = [
     name: '地铁 17 号线',
     color: '#BC796F',
     path: [
-      { x: -2900, y: 120 },
-      { x: -2250, y: -40 },
-      { x: -1690, y: -140 },
+      { x: -2950, y: 95 },
+      { x: -2450, y: -55 },
+      { x: POI_METRO_AOH.x, y: POI_METRO_AOH.y + 26 },
     ],
-    stations: [{ name: '虹桥火车站', pos: { x: -1690, y: -140 } }],
+    stations: [
+      { name: '虹桥火车站', pos: { x: POI_METRO_AOH.x, y: POI_METRO_AOH.y + 26 } },
+    ],
   },
   {
     id: 'airport-link',
@@ -345,14 +409,17 @@ export const METRO_LINES: MetroLineSpec[] = [
     color: '#00A0E9',
     isAirportLink: true,
     path: [
-      { x: -1450, y: -340 },
-      { x: -940, y: -340 },
-      { x: -650, y: -1200 },
-      { x: -150, y: -2050 },
-      { x: 1650, y: -2300 },
+      { x: -1460, y: 520 },
+      { x: -1360, y: -60 },
+      { x: POI_METRO_T2.x, y: POI_METRO_T2.y - 52 },
+      { x: -1150, y: -820 },
+      { x: -840, y: -1520 },
+      { x: -260, y: -2060 },
+      { x: 650, y: -2320 },
+      { x: 1650, y: -2420 },
     ],
     stations: [
-      { name: '虹桥2号航站楼站', pos: { x: -940, y: -340 } },
+      { name: '虹桥2号航站楼站（市域铁）', pos: { x: POI_METRO_T2.x, y: POI_METRO_T2.y - 52 } },
     ],
   },
 ];
@@ -436,20 +503,25 @@ export interface RailTrackSpec {
   direction: 'north' | 'south' | 'both';
 }
 
-export const RAIL_TRACKS: RailTrackSpec[] = Array.from({ length: 12 }, (_, idx) => {
-  const xPlatform = -1870 + idx * 34;
-  const fanShift = (idx - 5.5) * 18;
+export const RAIL_TRACKS: RailTrackSpec[] = Array.from({ length: 16 }, (_, idx) => {
+  const t = idx / 15;
+  const xNorthPlatform = -1855 + t * 320;
+  const xSouthPlatform = -1835 + t * 320;
   return {
     index: idx + 1,
-    xOffset: xPlatform,
-    direction: idx < 6 ? 'north' : 'south',
+    xOffset: (xNorthPlatform + xSouthPlatform) * 0.5,
+    direction: idx < 8 ? 'north' : 'south',
     points: [
-      { x: xPlatform - fanShift * 0.65, y: 2350 },
-      { x: xPlatform - fanShift * 0.2, y: 900 },
-      { x: xPlatform, y: 340 },
-      { x: xPlatform, y: -780 },
-      { x: xPlatform + fanShift * 0.2, y: -1350 },
-      { x: xPlatform + fanShift * 0.7, y: -2350 },
+      { x: -1945 + t * 90, y: 2350 },
+      { x: -1795 + t * 75, y: 1880 },
+      { x: -1765 + t * 85, y: 1250 },
+      { x: -1815 + t * 185, y: 580 },
+      { x: xNorthPlatform, y: 20 },
+      { x: xSouthPlatform, y: -460 },
+      { x: -1745 + t * 165, y: -950 },
+      { x: -1645 + t * 90, y: -1500 },
+      { x: -1625 + t * 85, y: -2050 },
+      { x: -1650 + t * 125, y: -2350 },
     ],
   };
 });
@@ -488,7 +560,7 @@ export const EASTER_EGGS: EasterEggLandmark[] = [
     subtitle: '虹桥枢纽经典风景线',
     description:
       '大众薄荷绿、强生明黄、锦江深蓝……上海三大经典出租车在 T2 到达层外排队候客，与旁边的高铁客流无缝衔接。',
-    pos: { x: -1075, y: -640 },
+    pos: { x: -1095, y: -640 },
     radius: 65,
   },
   {
@@ -497,7 +569,7 @@ export const EASTER_EGGS: EasterEggLandmark[] = [
     subtitle: '东航全球首架 B-919A · MU9191',
     description:
       '上海虹桥是中国商飞 C919 商业运营的摇篮！东航 MU9191 每日从这里飞往北京大兴、成都天府与西安。在场内找到并点击正在运行中的 C919 即可点亮。',
-    pos: { x: -755, y: 35 },
+    pos: { x: -780, y: -100 },
     radius: 55,
   },
   {
@@ -506,7 +578,7 @@ export const EASTER_EGGS: EasterEggLandmark[] = [
     subtitle: 'T2 南侧高端公务机坪',
     description:
       '中国内地最繁忙的公务机运营基地之一！湾流 G650ER、庞巴迪环球快车等公务机停靠于此，拥有独立候机楼与机库。',
-    pos: { x: -760, y: -1310 },
+    pos: { x: -765, y: -1320 },
     radius: 60,
   },
 ];
@@ -520,10 +592,11 @@ export interface CameraPreset {
 }
 
 export const CAMERA_PRESETS: CameraPreset[] = [
-  { id: 'overview', label: '全景', x: -450, y: -120, zoom: 0.34 },
-  { id: 't2', label: 'T2', x: -790, y: -180, zoom: 0.72 },
+  { id: 'overview', label: '全景', x: -450, y: -150, zoom: 0.34 },
+  { id: 't2', label: 'T2', x: -800, y: -180, zoom: 0.72 },
   { id: 'runways', label: '双跑道', x: -80, y: -120, zoom: 0.45 },
-  { id: 't1', label: 'T1', x: 640, y: -180, zoom: 0.78 },
-  { id: 'hsr', label: '虹桥站', x: -1580, y: -220, zoom: 0.65 },
-  { id: 'fbo', label: '公务机', x: -740, y: -1290, zoom: 0.88 },
+  { id: 't1', label: 'T1', x: 750, y: -230, zoom: 0.78 },
+  { id: 'hsr', label: '虹桥站', x: -1690, y: -220, zoom: 0.65 },
+  { id: 'hub', label: '综合枢纽', x: -1450, y: -210, zoom: 0.56 },
+  { id: 'fbo', label: '公务机', x: -720, y: -1320, zoom: 0.88 },
 ];

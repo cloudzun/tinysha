@@ -1,11 +1,20 @@
 import {
+  FALLBACK_AOH_TRAINS,
+  formatMinHHMM,
+  getShanghaiMinutesOfDay,
+  type AohTrainLite,
+} from '../data/hsrTrains';
+import { getMetroStationBoard, type MetroDirectionDeparture } from '../data/metroSchedule';
+import { getBusBoardRows, type BusHubId } from '../data/busSchedule';
+import type { AircraftState } from '../data/provider';
+import {
+  BUS_HUBS,
   HIGHWAYS,
   METRO_LINES,
   type Point2D,
   RAIL_TRACKS,
   TRAFFIC_LIGHTS,
 } from '../world/hongqiaoMap';
-import type { AircraftState } from '../data/provider';
 
 export interface HsrTrain {
   id: string;
@@ -22,6 +31,16 @@ export interface HsrTrain {
   x: number;
   y: number;
   heading: number;
+  carCount: 8 | 16;
+  emuModel: string;
+  emuNos: string[];
+  startStation: string;
+  endStation: string;
+  yard: 'HIGH_SPEED' | 'COMPREHENSIVE';
+  gate: string;
+  schedTimeStr: string;
+  prevStation?: string;
+  nextStation?: string;
 }
 
 export interface MetroTrain {
@@ -31,6 +50,31 @@ export interface MetroTrain {
   color: string;
   progress: number;
   direction: 1 | -1;
+  speed: number;
+  x: number;
+  y: number;
+  heading: number;
+  terminus: string;
+  nextMin: number | null;
+  statusZh: string;
+}
+
+export interface HubBus {
+  id: string;
+  routeNo: string;
+  hubId: BusHubId;
+  hubName: string;
+  bayLabel: string;
+  terminus: string;
+  fare: string;
+  isNight: boolean;
+  isAirportExpress: boolean;
+  color: string;
+  nextMin: number | null;
+  statusZh: string;
+  roadIdx: number;
+  progress: number;
+  dir: 1 | -1;
   speed: number;
   x: number;
   y: number;
@@ -68,18 +112,97 @@ export interface GroundServiceVehicle {
 
 export type TrafficLightPhase = 'NS_GREEN' | 'YELLOW' | 'EW_GREEN';
 
-const HSR_SERVICES: { no: string; route: string; model: 'CR400AF' | 'CR400BF'; dir: 'NORTH' | 'SOUTH' }[] = [
-  { no: 'G2', route: '上海虹桥 → 北京南', model: 'CR400BF', dir: 'NORTH' },
-  { no: 'G12', route: '上海虹桥 → 北京南', model: 'CR400AF', dir: 'NORTH' },
-  { no: 'G7008', route: '上海虹桥 → 南京南', model: 'CR400AF', dir: 'NORTH' },
-  { no: 'G85', route: '上海虹桥 → 武汉', model: 'CR400BF', dir: 'NORTH' },
-  { no: 'G1373', route: '上海虹桥 → 昆明南', model: 'CR400BF', dir: 'SOUTH' },
-  { no: 'G7307', route: '上海虹桥 → 杭州东', model: 'CR400AF', dir: 'SOUTH' },
-  { no: 'G7505', route: '上海虹桥 → 宁波', model: 'CR400AF', dir: 'SOUTH' },
-  { no: 'G19', route: '北京南 → 上海虹桥', model: 'CR400BF', dir: 'SOUTH' },
-  { no: 'G7312', route: '杭州东 → 上海虹桥', model: 'CR400AF', dir: 'NORTH' },
-  { no: 'G7106', route: '苏州北 → 上海虹桥', model: 'CR400AF', dir: 'SOUTH' },
+const PLATFORM_STOP_PROGRESS = 0.54;
+
+const NORTH_CORRIDOR_STATIONS = [
+  '北京', '南京', '苏州', '无锡', '常州', '镇江', '徐州', '济南', '天津',
+  '合肥', '蚌埠', '武汉', '汉口', '郑州', '西安', '太原', '青岛', '连云港',
+  '盐城', '南通', '扬州', '泰州', '昆山', '宿迁', '淮安', '商丘', '石家庄',
 ];
+
+const SOUTH_CORRIDOR_STATIONS = [
+  '杭州', '宁波', '温州', '台州', '嘉兴', '嘉善', '松江', '金华', '义乌',
+  '衢州', '上饶', '南昌', '长沙', '昆明', '贵阳', '广州', '深圳', '福州',
+  '厦门', '绍兴', '湖州', '黄山', '千岛湖', '苍南', '瑞安', '丽水', '苍南',
+];
+
+function stationMatches(name: string | undefined, list: string[]): boolean {
+  if (!name) return false;
+  return list.some((k) => name.includes(k));
+}
+
+function inferTrainDirection(rec: AohTrainLite, fallbackIdx: number): 'NORTH' | 'SOUTH' {
+  if (rec.role === 'ORIGINATING') {
+    if (stationMatches(rec.nextStation, NORTH_CORRIDOR_STATIONS) || stationMatches(rec.endStation, NORTH_CORRIDOR_STATIONS)) {
+      return 'NORTH';
+    }
+    if (stationMatches(rec.nextStation, SOUTH_CORRIDOR_STATIONS) || stationMatches(rec.endStation, SOUTH_CORRIDOR_STATIONS)) {
+      return 'SOUTH';
+    }
+  } else if (rec.role === 'TERMINATING') {
+    if (stationMatches(rec.prevStation, NORTH_CORRIDOR_STATIONS) || stationMatches(rec.startStation, NORTH_CORRIDOR_STATIONS)) {
+      return 'SOUTH';
+    }
+    if (stationMatches(rec.prevStation, SOUTH_CORRIDOR_STATIONS) || stationMatches(rec.startStation, SOUTH_CORRIDOR_STATIONS)) {
+      return 'NORTH';
+    }
+  } else {
+    if (stationMatches(rec.nextStation, NORTH_CORRIDOR_STATIONS) || stationMatches(rec.endStation, NORTH_CORRIDOR_STATIONS)) {
+      return 'NORTH';
+    }
+    if (stationMatches(rec.nextStation, SOUTH_CORRIDOR_STATIONS) || stationMatches(rec.endStation, SOUTH_CORRIDOR_STATIONS)) {
+      return 'SOUTH';
+    }
+  }
+  return fallbackIdx % 2 === 0 ? 'NORTH' : 'SOUTH';
+}
+
+function mapTrackToIndex(yard: AohTrainLite['yard'], track: number): number {
+  if (yard === 'COMPREHENSIVE') {
+    const clamped = Math.max(20, Math.min(30, track));
+    return Math.max(0, Math.min(5, Math.round(((30 - clamped) / 10) * 5)));
+  }
+  const clamped = Math.max(1, Math.min(19, track));
+  return Math.max(6, Math.min(15, 6 + Math.round(((19 - clamped) / 18) * 9)));
+}
+
+function buildBusCorridors(): Point2D[][] {
+  const east = BUS_HUBS.find((h) => h.id === 'EAST_HUB')?.pos ?? { x: -1188, y: -223 };
+  const west = BUS_HUBS.find((h) => h.id === 'WEST_HUB')?.pos ?? { x: -1961, y: -227 };
+  const t1 = BUS_HUBS.find((h) => h.id === 'T1_STOP')?.pos ?? { x: 854, y: -241 };
+
+  const songzeW = HIGHWAYS[0].points[1];
+  const songzeC = HIGHWAYS[0].points[2];
+  const songzeE = HIGHWAYS[0].points[3];
+  const jiaminN = HIGHWAYS[1].points[0];
+  const jiaminS = HIGHWAYS[1].points[3];
+  const yananC = HIGHWAYS[2].points[2];
+  const s20N = HIGHWAYS[3].points[0];
+  const s20S = HIGHWAYS[3].points[3];
+
+  return [
+    // 0: EAST_HUB north via Shenkun Rd -> Songze Elevated
+    [east, { x: -1150, y: -220 }, { x: -1150, y: 380 }, { x: -1150, y: 1520 }, songzeW],
+    // 1: EAST_HUB south via Shenkun Rd -> Yan'an/G50 Elevated
+    [east, { x: -1150, y: -220 }, { x: -1150, y: -900 }, { x: -1150, y: -1930 }, yananC],
+    // 2: WEST_HUB north via Jiamin Elevated -> Songze
+    [west, { x: -2260, y: -230 }, { x: -2260, y: 400 }, jiaminN, songzeC],
+    // 3: WEST_HUB south via Jiamin Elevated
+    [west, { x: -2260, y: -230 }, { x: -2240, y: -1100 }, jiaminS],
+    // 4: T1_STOP north via S20 Outer Ring
+    [t1, { x: 1150, y: -240 }, { x: 1160, y: 200 }, s20N, songzeE],
+    // 5: T1_STOP south via S20 Outer Ring
+    [t1, { x: 1150, y: -240 }, { x: 1140, y: -1200 }, s20S],
+  ];
+}
+
+const BUS_CORRIDORS = buildBusCorridors();
+
+function pickRoadIdxForHub(hubId: BusHubId, routeIdx: number): number {
+  if (hubId === 'EAST_HUB') return routeIdx % 2 === 0 ? 0 : 1;
+  if (hubId === 'WEST_HUB') return routeIdx % 2 === 0 ? 2 : 3;
+  return routeIdx % 2 === 0 ? 4 : 5;
+}
 
 function samplePolyline(
   points: Point2D[],
@@ -110,9 +233,17 @@ function samplePolyline(
   return { x: p.x, y: p.y, heading: 180 };
 }
 
+function wrappedMinuteDiff(targetMin: number, nowMin: number): number {
+  let diff = targetMin - nowMin;
+  if (diff > 720) diff -= 1440;
+  if (diff < -720) diff += 1440;
+  return diff;
+}
+
 export class HongqiaoTransitSimulator {
   public hsrTrains: HsrTrain[] = [];
   public metroTrains: MetroTrain[] = [];
+  public hubBuses: HubBus[] = [];
   public roadVehicles: RoadVehicle[] = [];
   public queueTaxis: QueueTaxi[] = [];
   public groundVehicles: GroundServiceVehicle[] = [];
@@ -120,54 +251,184 @@ export class HongqiaoTransitSimulator {
   private lightTimerSec = 0;
   private nextHsrId = 1;
   private syncCooldownSec = 0;
+  private hsrCatalog: AohTrainLite[] = [...FALLBACK_AOH_TRAINS];
+  private hsrCatalogCursor = 0;
+  private boardSyncAccumSec = 0;
 
   constructor() {
-    this.seedHsr();
+    this.applyHsrTimetable(FALLBACK_AOH_TRAINS);
     this.seedMetro();
+    this.seedHubBuses();
     this.seedRoads();
     this.seedTaxiQueue();
     this.seedGroundService();
   }
 
-  private seedHsr(): void {
+  public getHsrScheduleRecords(): AohTrainLite[] {
+    return this.hsrCatalog;
+  }
+
+  public applyHsrTimetable(trains: AohTrainLite[]): void {
+    const catalog = trains.length > 0 ? trains : FALLBACK_AOH_TRAINS;
+    this.hsrCatalog = catalog;
+    this.hsrTrains = [];
+
+    const nowMin = getShanghaiMinutesOfDay(new Date());
+    const ranked = catalog
+      .map((rec, idx) => {
+        const refMin = rec.aohDepartMin ?? rec.aohArriveMin ?? 720;
+        const diff = wrappedMinuteDiff(refMin, nowMin);
+        return { rec, idx, diff, absDiff: Math.abs(diff) };
+      })
+      .sort((a, b) => a.absDiff - b.absDiff);
+
     const usedTracks = new Set<number>();
-    for (let i = 0; i < 9; i++) {
-      const svc = HSR_SERVICES[i % HSR_SERVICES.length];
-      let trackIdx = (i * 2) % RAIL_TRACKS.length;
-      while (usedTracks.has(trackIdx)) trackIdx = (trackIdx + 1) % RAIL_TRACKS.length;
+    const targetCount = Math.min(14, ranked.length);
+
+    for (let i = 0; i < targetCount; i++) {
+      const { rec, idx, diff } = ranked[i];
+      let trackIdx = mapTrackToIndex(rec.yard, rec.track);
+      if (usedTracks.has(trackIdx)) {
+        for (let offset = 1; offset < RAIL_TRACKS.length; offset++) {
+          const right = (trackIdx + offset) % RAIL_TRACKS.length;
+          if (!usedTracks.has(right)) {
+            trackIdx = right;
+            break;
+          }
+          const left = (trackIdx - offset + RAIL_TRACKS.length) % RAIL_TRACKS.length;
+          if (!usedTracks.has(left)) {
+            trackIdx = left;
+            break;
+          }
+        }
+      }
       usedTracks.add(trackIdx);
 
-      const progress = i < 4 ? 0.45 + (i % 3) * 0.04 : Math.random();
-      const status: HsrTrain['status'] =
-        i < 4 ? 'BOARDING' : progress < 0.46 ? 'ARRIVING' : 'DEPARTING';
+      const dir = inferTrainDirection(rec, idx);
+      let status: HsrTrain['status'];
+      let progress: number;
+      if (i < 5 || Math.abs(diff) <= 4) {
+        status = 'BOARDING';
+        progress = PLATFORM_STOP_PROGRESS + ((i % 3) - 1) * 0.012;
+      } else if (diff > 4) {
+        status = 'ARRIVING';
+        const offset = 0.08 + ((i * 7) % 34) / 100;
+        progress = dir === 'NORTH' ? PLATFORM_STOP_PROGRESS + offset : PLATFORM_STOP_PROGRESS - offset;
+      } else {
+        status = 'DEPARTING';
+        const offset = 0.06 + ((i * 9) % 36) / 100;
+        progress = dir === 'NORTH' ? PLATFORM_STOP_PROGRESS - offset : PLATFORM_STOP_PROGRESS + offset;
+      }
 
-      const track = RAIL_TRACKS[trackIdx];
-      const sampled = samplePolyline(track.points, progress);
-
-      this.hsrTrains.push({
-        id: `hsr-${this.nextHsrId++}`,
-        trainNo: svc.no,
-        model: svc.model,
-        route: svc.route,
-        trackIndex: trackIdx,
-        platform: `${trackIdx + 1}站台`,
-        direction: svc.dir,
-        progress,
-        speedKmh: status === 'BOARDING' ? 0 : 120,
-        status,
-        dwellRemainingSec: status === 'BOARDING' ? 6 + Math.random() * 12 : 0,
-        x: sampled.x,
-        y: sampled.y,
-        heading: svc.dir === 'SOUTH' ? sampled.heading : (sampled.heading + 180) % 360,
-      });
+      this.hsrTrains.push(this.buildHsrTrain(rec, trackIdx, dir, status, progress));
     }
+    this.hsrCatalogCursor = targetCount % catalog.length;
+  }
+
+  public dispatchHsrTrain(trainCode: string): HsrTrain | null {
+    const existing = this.hsrTrains.find((t) => t.trainNo === trainCode);
+    if (existing) return existing;
+
+    const idx = this.hsrCatalog.findIndex((t) => t.trainCode === trainCode);
+    if (idx < 0) return null;
+
+    const rec = this.hsrCatalog[idx];
+    const trackIdx = mapTrackToIndex(rec.yard, rec.track);
+    const dir = inferTrainDirection(rec, idx);
+    const spawned = this.buildHsrTrain(rec, trackIdx, dir, 'BOARDING', 0.48);
+    spawned.dwellRemainingSec = 12;
+
+    if (this.hsrTrains.length >= 16) {
+      const replaceableIdx = this.hsrTrains.findIndex((t) => t.status === 'DEPARTING');
+      if (replaceableIdx >= 0) {
+        this.hsrTrains.splice(replaceableIdx, 1);
+      } else {
+        this.hsrTrains.shift();
+      }
+    }
+    this.hsrTrains.push(spawned);
+    return spawned;
+  }
+
+  private buildHsrTrain(
+    rec: AohTrainLite,
+    trackIndex: number,
+    direction: 'NORTH' | 'SOUTH',
+    status: HsrTrain['status'],
+    progress: number,
+  ): HsrTrain {
+    const clampedProgress = Math.max(0, Math.min(1, progress));
+    const track = RAIL_TRACKS[trackIndex];
+    const sampled = samplePolyline(track.points, clampedProgress);
+    const model: 'CR400AF' | 'CR400BF' = rec.emuModel.includes('AF') ? 'CR400AF' : 'CR400BF';
+
+    return {
+      id: `hsr-${this.nextHsrId++}`,
+      trainNo: rec.trainCode,
+      model,
+      route: `${rec.startStation} → ${rec.endStation}`,
+      trackIndex,
+      platform: `${rec.track}站台`,
+      direction,
+      progress: clampedProgress,
+      speedKmh: status === 'BOARDING' ? 0 : 120,
+      status,
+      dwellRemainingSec: status === 'BOARDING' ? 7 + Math.random() * 12 : 0,
+      x: sampled.x,
+      y: sampled.y,
+      heading: direction === 'SOUTH' ? sampled.heading : (sampled.heading + 180) % 360,
+      carCount: rec.carCount,
+      emuModel: rec.emuModel,
+      emuNos: rec.emuNos,
+      startStation: rec.startStation,
+      endStation: rec.endStation,
+      yard: rec.yard,
+      gate: rec.gate,
+      schedTimeStr: formatMinHHMM(rec.aohDepartMin ?? rec.aohArriveMin),
+      prevStation: rec.prevStation,
+      nextStation: rec.nextStation,
+    };
+  }
+
+  private nextCatalogTrainForRespawn(): { rec: AohTrainLite; idx: number } {
+    const nowMin = getShanghaiMinutesOfDay(new Date());
+    const activeNos = new Set(this.hsrTrains.map((t) => t.trainNo));
+    const len = this.hsrCatalog.length;
+    for (let k = 0; k < len; k++) {
+      const idx = (this.hsrCatalogCursor + k) % len;
+      const rec = this.hsrCatalog[idx];
+      if (activeNos.has(rec.trainCode)) continue;
+      const refMin = rec.aohDepartMin ?? rec.aohArriveMin ?? nowMin;
+      if (Math.abs(wrappedMinuteDiff(refMin, nowMin)) <= 120 || k > len - 15) {
+        this.hsrCatalogCursor = (idx + 1) % len;
+        return { rec, idx };
+      }
+    }
+    const idx = this.hsrCatalogCursor % len;
+    this.hsrCatalogCursor = (idx + 1) % len;
+    return { rec: this.hsrCatalog[idx], idx };
+  }
+
+  private resolveMetroBoardMatch(
+    board: MetroDirectionDeparture[],
+    lineId: string,
+    direction: 1 | -1,
+  ): MetroDirectionDeparture | undefined {
+    const matches = board.filter((b) => b.lineId === lineId);
+    if (matches.length === 0) return undefined;
+    if (direction === 1) {
+      return matches.find((b) => !b.directionLabel.includes('终到') && !b.directionLabel.includes('折返')) ?? matches[0];
+    }
+    return matches[matches.length - 1];
   }
 
   private seedMetro(): void {
+    const board = getMetroStationBoard(new Date());
     for (const line of METRO_LINES) {
       for (const dir of [1, -1] as const) {
         const p = Math.random();
         const s = samplePolyline(line.path, p);
+        const info = this.resolveMetroBoardMatch(board, line.id, dir);
         this.metroTrains.push({
           id: `metro-${line.id}-${dir}`,
           lineId: line.id,
@@ -179,9 +440,81 @@ export class HongqiaoTransitSimulator {
           x: s.x,
           y: s.y,
           heading: dir === 1 ? s.heading : (s.heading + 180) % 360,
+          terminus: info?.terminus ?? line.name,
+          nextMin: info?.nextMin ?? null,
+          statusZh: info?.statusZh ?? '运营中',
         });
       }
     }
+  }
+
+  private syncMetroBoard(): void {
+    const board = getMetroStationBoard(new Date());
+    for (const m of this.metroTrains) {
+      const info = this.resolveMetroBoardMatch(board, m.lineId, m.direction);
+      if (info) {
+        m.terminus = info.terminus;
+        m.nextMin = info.nextMin;
+        m.statusZh = info.statusZh;
+      }
+    }
+  }
+
+  private seedHubBuses(): void {
+    const rows = getBusBoardRows(new Date());
+    this.hubBuses = rows.map((row, idx) => {
+      const roadIdx = pickRoadIdxForHub(row.hubId, idx);
+      const corridor = BUS_CORRIDORS[roadIdx];
+      const dir: 1 | -1 = idx % 2 === 0 ? 1 : -1;
+      const progress = row.operating ? ((idx * 0.17 + 0.08) % 0.92) + 0.04 : 0.02;
+      const s = samplePolyline(corridor, progress);
+      return {
+        id: row.id,
+        routeNo: row.routeNo,
+        hubId: row.hubId,
+        hubName: row.hubName,
+        bayLabel: row.bayLabel,
+        terminus: row.terminus,
+        fare: row.fare,
+        isNight: row.isNight,
+        isAirportExpress: row.isAirportExpress,
+        color: row.color,
+        nextMin: row.nextMin,
+        statusZh: row.statusZh,
+        roadIdx,
+        progress,
+        dir,
+        speed: row.isAirportExpress ? 0.032 : 0.024,
+        x: s.x,
+        y: s.y,
+        heading: dir === 1 ? s.heading : (s.heading + 180) % 360,
+      };
+    });
+  }
+
+  private syncBusBoard(): void {
+    const rows = getBusBoardRows(new Date());
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    for (const bus of this.hubBuses) {
+      const row = byId.get(bus.id);
+      if (row) {
+        bus.nextMin = row.nextMin;
+        bus.statusZh = row.statusZh;
+      }
+    }
+  }
+
+  public focusMetroLine(lineId: string): MetroTrain | null {
+    const candidates = this.metroTrains.filter((m) => m.lineId === lineId);
+    if (candidates.length === 0) return null;
+    return candidates.find((m) => m.direction === 1) ?? candidates[0];
+  }
+
+  public focusBusRoute(routeId: string): HubBus | null {
+    return (
+      this.hubBuses.find((b) => b.id === routeId || b.routeNo === routeId) ??
+      null
+    );
   }
 
   private seedRoads(): void {
@@ -221,19 +554,19 @@ export class HongqiaoTransitSimulator {
   }
 
   private seedGroundService(): void {
-    // T2 apron service corridor (x = -795) serving remote stands, T2 piers & FBO
+    // T2 apron service corridor (x = -555) serving remote stands, T2 bays & FBO
     const t2Services: { kind: GroundServiceVehicle['kind']; y: number; minY: number; maxY: number; dir: 1 | -1; spd: number }[] = [
-      { kind: 'bus', y: 900, minY: 180, maxY: 1120, dir: -1, spd: 8.5 },
+      { kind: 'bus', y: 900, minY: 180, maxY: 1050, dir: -1, spd: 8.5 },
       { kind: 'bus', y: -420, minY: -1380, maxY: 220, dir: 1, spd: 8.0 },
-      { kind: 'fuel', y: 310, minY: -980, maxY: 1080, dir: 1, spd: 6.8 },
+      { kind: 'fuel', y: 310, minY: -980, maxY: 1020, dir: 1, spd: 6.8 },
       { kind: 'baggage', y: -150, minY: -1020, maxY: 680, dir: -1, spd: 6.2 },
-      { kind: 'baggage', y: 510, minY: -350, maxY: 1040, dir: 1, spd: 6.4 },
+      { kind: 'baggage', y: 510, minY: -350, maxY: 1000, dir: 1, spd: 6.4 },
     ];
     t2Services.forEach((s, idx) => {
       this.groundVehicles.push({
         id: `gs-t2-${idx}`,
         kind: s.kind,
-        x: -796 + (idx % 2) * 12,
+        x: -560 + (idx % 2) * 10,
         y: s.y,
         minY: s.minY,
         maxY: s.maxY,
@@ -243,12 +576,12 @@ export class HongqiaoTransitSimulator {
       });
     });
 
-    // T1 apron service corridor (x = +675)
+    // T1 apron service corridor (x = +650, west of OSM 1号航站楼 minX = 673.5)
     this.groundVehicles.push(
       {
         id: 'gs-t1-0',
         kind: 'bus',
-        x: 675,
+        x: 650,
         y: 120,
         minY: -590,
         maxY: 270,
@@ -259,7 +592,7 @@ export class HongqiaoTransitSimulator {
       {
         id: 'gs-t1-1',
         kind: 'fuel',
-        x: 685,
+        x: 658,
         y: -380,
         minY: -590,
         maxY: 270,
@@ -274,9 +607,15 @@ export class HongqiaoTransitSimulator {
     const dt = Math.min(dtSec, 0.1);
     if (this.syncCooldownSec > 0) this.syncCooldownSec -= dt;
 
-    // 1. Update HSR trains (station platform lies around progress 0.44..0.56)
+    this.boardSyncAccumSec += dt;
+    if (this.boardSyncAccumSec >= 5) {
+      this.boardSyncAccumSec = 0;
+      this.syncMetroBoard();
+      this.syncBusBoard();
+    }
+
+    // 1. Update HSR trains (station platform canopy center lies around progress 0.54)
     for (const train of this.hsrTrains) {
-      const track = RAIL_TRACKS[train.trackIndex];
       const travelSign = train.direction === 'NORTH' ? -1 : 1; // points go North(0) -> South(1)
 
       if (train.status === 'BOARDING') {
@@ -286,34 +625,34 @@ export class HongqiaoTransitSimulator {
           train.status = 'DEPARTING';
         }
       } else {
-        const distFromStation = Math.abs(train.progress - 0.5);
+        const distFromStation = Math.abs(train.progress - PLATFORM_STOP_PROGRESS);
         const targetKmh =
           train.status === 'ARRIVING'
             ? Math.max(25, Math.min(180, distFromStation * 700))
             : Math.min(250, 30 + distFromStation * 680);
         train.speedKmh += (targetKmh - train.speedKmh) * Math.min(1, dt * 2.5);
-        const speedNorm = (train.speedKmh / 3.6) / 4700; // track ~4700m long
+        const speedNorm = (train.speedKmh / 3.6) / 4750; // track ~4750m long
         train.progress += travelSign * speedNorm * dt;
 
-        if (train.status === 'ARRIVING' && Math.abs(train.progress - 0.5) < 0.015) {
+        if (train.status === 'ARRIVING' && Math.abs(train.progress - PLATFORM_STOP_PROGRESS) < 0.015) {
           train.status = 'BOARDING';
-          train.progress = 0.5;
+          train.progress = PLATFORM_STOP_PROGRESS;
           train.speedKmh = 0;
           train.dwellRemainingSec = 8 + Math.random() * 14;
         } else if (train.progress < -0.05 || train.progress > 1.05) {
-          // Respawn next service on this track
-          const svc = HSR_SERVICES[Math.floor(Math.random() * HSR_SERVICES.length)];
-          train.trainNo = svc.no;
-          train.route = svc.route;
-          train.model = svc.model;
-          train.direction = svc.dir;
-          train.status = 'ARRIVING';
-          train.progress = svc.dir === 'NORTH' ? 1.02 : -0.02;
-          train.speedKmh = 160;
+          const { rec, idx } = this.nextCatalogTrainForRespawn();
+          const newDir = inferTrainDirection(rec, idx);
+          const newTrackIdx = mapTrackToIndex(rec.yard, rec.track);
+          const startProgress = newDir === 'NORTH' ? 1.02 : -0.02;
+          const replacement = this.buildHsrTrain(rec, newTrackIdx, newDir, 'ARRIVING', startProgress);
+          replacement.id = train.id;
+          replacement.speedKmh = 160;
+          Object.assign(train, replacement);
         }
       }
 
-      const sampled = samplePolyline(track.points, Math.max(0, Math.min(1, train.progress)));
+      const activeTrack = RAIL_TRACKS[train.trackIndex];
+      const sampled = samplePolyline(activeTrack.points, Math.max(0, Math.min(1, train.progress)));
       train.x = sampled.x;
       train.y = sampled.y;
       train.heading = train.direction === 'SOUTH' ? sampled.heading : (sampled.heading + 180) % 360;
@@ -369,6 +708,44 @@ export class HongqiaoTransitSimulator {
       car.x = s.x + rightX * offset;
       car.y = s.y + rightY * offset;
       car.heading = car.laneSign === 1 ? s.heading : (s.heading + 180) % 360;
+    }
+
+    // 3a. Update Hub Buses along bus hub connectors & highways
+    for (const bus of this.hubBuses) {
+      const corridor = BUS_CORRIDORS[bus.roadIdx];
+      let paused = false;
+      if (bus.nextMin === null) {
+        // Non-operating route (e.g., night line during day) waits neatly at its hub bay
+        bus.progress = 0.02;
+        paused = true;
+      } else if ((bus.roadIdx === 0 || bus.roadIdx === 1) && this.trafficLightPhase !== 'NS_GREEN') {
+        for (const tl of TRAFFIC_LIGHTS) {
+          if (Math.hypot(bus.x - tl.x, bus.y - tl.y) < 65) {
+            paused = true;
+            break;
+          }
+        }
+      }
+
+      if (!paused) {
+        bus.progress += bus.dir * bus.speed * dt;
+        if (bus.progress >= 1) {
+          bus.progress = 1;
+          bus.dir = -1;
+        } else if (bus.progress <= 0) {
+          bus.progress = 0;
+          bus.dir = 1;
+        }
+      }
+
+      const s = samplePolyline(corridor, bus.progress);
+      const rad = (s.heading * Math.PI) / 180;
+      const rightX = Math.cos(rad);
+      const rightY = -Math.sin(rad);
+      const laneOffset = bus.dir * 5;
+      bus.x = s.x + rightX * laneOffset;
+      bus.y = s.y + rightY * laneOffset;
+      bus.heading = bus.dir === 1 ? s.heading : (s.heading + 180) % 360;
     }
 
     // 3b. Ground service vehicles (shuttle buses, fuel trucks, baggage carts)

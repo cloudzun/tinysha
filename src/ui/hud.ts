@@ -1,5 +1,8 @@
+import type { BusBoardRow, BusHubId } from '../data/busSchedule';
+import type { AohTrainLite, HsrBoardRow } from '../data/hsrTrains';
 import type { ConnectionStatus, DataSourceConfig, DataSourceMode } from '../data/liveSources';
 import { weatherLabelZh, type MetarData, type RunwayFlow } from '../data/metar';
+import type { MetroDirectionDeparture, MetroStationKey } from '../data/metroSchedule';
 import type { AircraftState } from '../data/provider';
 import type { FidsFlightRow } from '../data/schedule';
 import type { VariFlightLocation } from '../data/variflight';
@@ -7,6 +10,8 @@ import type { PickedEntity } from '../render/renderer';
 import type { TimeOfDayMode } from '../render/theme';
 import type { DispatchLogEntry } from '../sim/flightSim';
 import { CAMERA_PRESETS, EASTER_EGGS } from '../world/hongqiaoMap';
+
+export type HubBoardTab = 'flight' | 'hsr' | 'metro' | 'bus';
 
 export interface HudActions {
   onPreset: (presetId: string) => void;
@@ -20,6 +25,13 @@ export interface HudActions {
   onSelectTarget: (targetId: string) => void;
   onSelectFidsFlight: (row: FidsFlightRow) => void;
   onFidsOpen: () => FidsFlightRow[];
+  onSelectHsrTrain: (trainCode: string) => void;
+  onSelectMetroLine: (lineId: string) => void;
+  onSelectBusRoute: (routeId: string) => void;
+  onGetHsrRows: () => HsrBoardRow[];
+  onGetHsrScheduleMap?: () => Map<string, AohTrainLite>;
+  onGetMetroRows: () => MetroDirectionDeparture[];
+  onGetBusRows: () => BusBoardRow[];
   onToggleFollow: (entityId: string) => void;
   onCloseInspector: () => void;
   onFocusEgg: (eggId: string) => void;
@@ -44,6 +56,10 @@ export interface HudState {
   dispatchLogs: DispatchLogEntry[];
   aircraftCount: number;
   hsrCount: number;
+  metroCount: number;
+  busCount: number;
+  hsrSnapshotDate: string;
+  hsrTotalCount: number;
   fidsRows: FidsFlightRow[];
   hasVariFlightSchedule: boolean;
   lastTailGps: { aircraftId: string; loc: VariFlightLocation; distanceKm: number; onMap: boolean } | null;
@@ -87,10 +103,21 @@ function phaseLabelZh(ac: AircraftState): string {
   }
 }
 
+function getShanghaiHourInt(): number {
+  const hh = new Date().toLocaleTimeString('en-GB', {
+    timeZone: 'Asia/Shanghai',
+    hour12: false,
+    hour: '2-digit',
+  });
+  return Number(hh) || 0;
+}
+
 export class TinyShaHud {
   private root: HTMLElement;
   private actions: HudActions;
+  private topBarEl!: HTMLElement;
   private clockEl!: HTMLElement;
+  private statsEl!: HTMLElement;
   private sourceBadgeEl!: HTMLElement;
   private metarBtnEl!: HTMLButtonElement;
   private metarPopoverEl!: HTMLElement;
@@ -99,7 +126,8 @@ export class TinyShaHud {
   private fidsPanelEl!: HTMLElement;
   private fidsTitleEl!: HTMLElement;
   private fidsHintEl!: HTMLElement;
-  private fidsTbodyEl!: HTMLElement;
+  private fidsSearchEl!: HTMLInputElement;
+  private hubBoardBodyEl!: HTMLElement;
   private dsPanelEl!: HTMLElement;
   private dsStatusEl!: HTMLElement;
   private dispatchListEl!: HTMLElement;
@@ -113,11 +141,27 @@ export class TinyShaHud {
   private fidsOpen = false;
   private dsOpen = false;
 
+  private activeHubTab: HubBoardTab = 'flight';
   private fidsDirFilter: 'ALL' | 'DEP' | 'ARR' = 'ALL';
   private fidsTermFilter: 'ALL' | 'T2' | 'T1' | 'FBO' = 'ALL';
+  private hsrRoleFilter: 'ALL' | 'ORIGINATING' | 'TERMINATING' | 'THROUGH' = 'ALL';
+  private hsrYardFilter: 'ALL' | 'HIGH_SPEED' | 'COMPREHENSIVE' = 'ALL';
+  private metroStationFilter: 'ALL' | MetroStationKey = 'ALL';
+  private busHubFilter: 'ALL' | BusHubId = 'ALL';
   private fidsSearchQuery = '';
+
   private lastFidsRows: FidsFlightRow[] = [];
+  private lastBoardRenderMs = 0;
   private lastInspectorSignature = '';
+  private lastStateMeta = {
+    hasVariFlightSchedule: false,
+    variFlightDate: '',
+    variFlightCount: 0,
+    variFlightIsSample: false,
+    variFlightIsStale: false,
+    hsrSnapshotDate: '',
+    hsrTotalCount: 0,
+  };
 
   private toastTimer: number | null = null;
 
@@ -137,7 +181,7 @@ export class TinyShaHud {
             <span class="brand-title">TINY SHA · 虹桥</span>
             <span class="source-badge" id="hud-source-badge">飞常准</span>
             <span class="mono muted" id="hud-clock">--:--:--</span>
-            <span class="mono muted" id="hud-stats">0机 · 0车</span>
+            <span class="mono muted" id="hud-stats">0机 · 0高铁 · 0铁 · 0交</span>
           </div>
           <button class="btn-pill" id="btn-metar" title="查看 ZSSS 实时气象并切换跑道运行方向">
             ZSSS 加载中...
@@ -162,7 +206,7 @@ export class TinyShaHud {
             <button class="btn" data-speed="2">2×</button>
             <button class="btn" data-speed="4">4×</button>
           </div>
-          <button class="btn-pill" id="btn-fids">航显 FIDS</button>
+          <button class="btn-pill" id="btn-fids">枢纽大屏</button>
           <button class="btn-pill" id="btn-ds">数据源</button>
           <button class="btn-pill ${initial.showMetro ? 'active' : ''}" id="btn-metro">地铁</button>
           <button class="btn-pill ${initial.showLabels ? 'active' : ''}" id="btn-labels">标签</button>
@@ -176,41 +220,70 @@ export class TinyShaHud {
       <div class="card popover hidden" id="egg-popover" style="left:auto;right:14px;"></div>
 
       <div class="card fids-panel hidden" id="fids-panel">
-        <div class="card-header" style="margin-bottom:2px;">
-          <div class="card-title" id="fids-title">上海虹桥国际机场 · 进出港航显大屏 (ZSSS / SHA)</div>
+        <div class="card-header" style="margin-bottom:0;">
+          <div class="card-title" id="fids-title">上海虹桥综合交通枢纽 · 多式联运大屏</div>
           <button class="icon-btn" id="btn-close-fids">✕</button>
         </div>
-        <div class="fids-controls">
-          <div class="pill-group" id="fids-dir-group">
-            <button class="btn active" data-fids-dir="ALL">全部</button>
-            <button class="btn" data-fids-dir="DEP">出港</button>
-            <button class="btn" data-fids-dir="ARR">进港</button>
+
+        <div class="hub-tabs" id="hub-tab-group">
+          <button class="hub-tab active" data-hub-tab="flight">✈️ 航班 FIDS</button>
+          <button class="hub-tab" data-hub-tab="hsr">🚄 虹桥高铁</button>
+          <button class="hub-tab" data-hub-tab="metro">🚇 地铁/市域线</button>
+          <button class="hub-tab" data-hub-tab="bus">🚌 枢纽公交</button>
+        </div>
+
+        <div class="fids-controls" id="hub-controls-bar">
+          <div class="hub-filter-set" id="filter-set-flight">
+            <div class="pill-group" id="fids-dir-group">
+              <button class="btn active" data-fids-dir="ALL">全部</button>
+              <button class="btn" data-fids-dir="DEP">出港</button>
+              <button class="btn" data-fids-dir="ARR">进港</button>
+            </div>
+            <div class="pill-group" id="fids-term-group">
+              <button class="btn active" data-fids-term="ALL">全区</button>
+              <button class="btn" data-fids-term="T2">T2</button>
+              <button class="btn" data-fids-term="T1">T1</button>
+              <button class="btn" data-fids-term="FBO">FBO</button>
+            </div>
           </div>
-          <div class="pill-group" id="fids-term-group">
-            <button class="btn active" data-fids-term="ALL">全区</button>
-            <button class="btn" data-fids-term="T2">T2</button>
-            <button class="btn" data-fids-term="T1">T1</button>
-            <button class="btn" data-fids-term="FBO">FBO</button>
+
+          <div class="hub-filter-set hidden" id="filter-set-hsr">
+            <div class="pill-group" id="hsr-role-group">
+              <button class="btn active" data-hsr-role="ALL">全部</button>
+              <button class="btn" data-hsr-role="ORIGINATING">始发</button>
+              <button class="btn" data-hsr-role="TERMINATING">终到</button>
+              <button class="btn" data-hsr-role="THROUGH">过路</button>
+            </div>
+            <div class="pill-group" id="hsr-yard-group">
+              <button class="btn active" data-hsr-yard="ALL">全场</button>
+              <button class="btn" data-hsr-yard="HIGH_SPEED">高速场</button>
+              <button class="btn" data-hsr-yard="COMPREHENSIVE">综合场</button>
+            </div>
           </div>
+
+          <div class="hub-filter-set hidden" id="filter-set-metro">
+            <div class="pill-group" id="metro-station-group">
+              <button class="btn active" data-metro-station="ALL">全部车站</button>
+              <button class="btn" data-metro-station="虹桥火车站">虹桥火车站</button>
+              <button class="btn" data-metro-station="虹桥2号航站楼">虹桥2号航站楼</button>
+              <button class="btn" data-metro-station="虹桥1号航站楼">虹桥1号航站楼</button>
+            </div>
+          </div>
+
+          <div class="hub-filter-set hidden" id="filter-set-bus">
+            <div class="pill-group" id="bus-hub-group">
+              <button class="btn active" data-bus-hub="ALL">全部枢纽</button>
+              <button class="btn" data-bus-hub="EAST_HUB">东交通中心(T2)</button>
+              <button class="btn" data-bus-hub="WEST_HUB">西交通中心(火车站)</button>
+              <button class="btn" data-bus-hub="T1_STOP">T1公交站</button>
+            </div>
+          </div>
+
           <input class="fids-input" id="fids-search" type="text" placeholder="搜索航班 / 城市 / 机型 / 登机口..." />
         </div>
-        <div class="muted" id="fids-hint" style="font-size:10.5px;margin:0 0 4px 2px;"></div>
-        <div class="fids-table-wrap">
-          <table class="fids-table">
-            <thead>
-              <tr>
-                <th>方向</th>
-                <th>航班号</th>
-                <th>航线</th>
-                <th>机型</th>
-                <th>航站/登机口</th>
-                <th>计划/预计</th>
-                <th>状态</th>
-              </tr>
-            </thead>
-            <tbody id="fids-tbody"></tbody>
-          </table>
-        </div>
+
+        <div class="muted" id="fids-hint" style="font-size:10.5px;margin:0 0 2px 2px;"></div>
+        <div class="fids-table-wrap" id="hub-board-body"></div>
       </div>
 
       <div class="card ds-panel hidden" id="ds-panel">
@@ -276,7 +349,9 @@ export class TinyShaHud {
       <div class="toast hidden" id="hud-toast"></div>
     `;
 
+    this.topBarEl = this.root.querySelector('.hud-top-bar')!;
     this.clockEl = this.root.querySelector('#hud-clock')!;
+    this.statsEl = this.root.querySelector('#hud-stats')!;
     this.sourceBadgeEl = this.root.querySelector('#hud-source-badge')!;
     this.metarBtnEl = this.root.querySelector('#btn-metar')!;
     this.metarPopoverEl = this.root.querySelector('#metar-popover')!;
@@ -285,7 +360,8 @@ export class TinyShaHud {
     this.fidsPanelEl = this.root.querySelector('#fids-panel')!;
     this.fidsTitleEl = this.root.querySelector('#fids-title')!;
     this.fidsHintEl = this.root.querySelector('#fids-hint')!;
-    this.fidsTbodyEl = this.root.querySelector('#fids-tbody')!;
+    this.fidsSearchEl = this.root.querySelector('#fids-search')!;
+    this.hubBoardBodyEl = this.root.querySelector('#hub-board-body')!;
     this.dsPanelEl = this.root.querySelector('#ds-panel')!;
     this.dsStatusEl = this.root.querySelector('#ds-status-line')!;
     this.dispatchListEl = this.root.querySelector('#dispatch-list')!;
@@ -293,6 +369,26 @@ export class TinyShaHud {
     this.inspectorContainerEl = this.root.querySelector('#inspector-container')!;
     this.toastEl = this.root.querySelector('#hud-toast')!;
 
+    this.bindTopControls();
+    this.bindHubBoardControls();
+    this.bindDataSourceControls();
+
+    this.syncTopBarOffset();
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => this.syncTopBarOffset()).observe(this.topBarEl);
+    }
+    window.addEventListener('resize', () => this.syncTopBarOffset());
+  }
+
+  private syncTopBarOffset(): void {
+    const rect = this.topBarEl.getBoundingClientRect();
+    if (rect.height > 0) {
+      const nextTop = Math.ceil(rect.bottom + 8);
+      this.root.style.setProperty('--hud-top-offset', `${nextTop}px`);
+    }
+  }
+
+  private bindTopControls(): void {
     this.root.querySelector('#preset-group')!.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-preset]');
       if (btn?.dataset.preset) this.actions.onPreset(btn.dataset.preset);
@@ -344,9 +440,8 @@ export class TinyShaHud {
       this.fidsOpen = next;
       this.fidsPanelEl.classList.toggle('hidden', !next);
       if (next) {
-        // Compute rows immediately on open so the board never flashes "0 / 共 0 班"
         this.lastFidsRows = this.actions.onFidsOpen();
-        this.renderFidsTable();
+        this.renderActiveHubTab(true);
       }
     });
     this.root.querySelector('#btn-close-fids')!.addEventListener('click', () => {
@@ -365,6 +460,21 @@ export class TinyShaHud {
       this.dsPanelEl.classList.add('hidden');
     });
 
+    const toggleDispatchBtn = this.root.querySelector<HTMLButtonElement>('#btn-toggle-dispatch')!;
+    toggleDispatchBtn.addEventListener('click', () => {
+      this.dispatchCollapsed = !this.dispatchCollapsed;
+      this.dispatchCardBodyEl.classList.toggle('hidden', this.dispatchCollapsed);
+      toggleDispatchBtn.textContent = this.dispatchCollapsed ? '展开' : '收起';
+    });
+  }
+
+  private bindHubBoardControls(): void {
+    this.root.querySelector('#hub-tab-group')!.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-hub-tab]');
+      if (!btn?.dataset.hubTab) return;
+      this.switchHubTab(btn.dataset.hubTab as HubBoardTab);
+    });
+
     this.root.querySelector('#fids-dir-group')!.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-fids-dir]');
       if (!btn?.dataset.fidsDir) return;
@@ -372,7 +482,7 @@ export class TinyShaHud {
       this.root.querySelectorAll<HTMLButtonElement>('[data-fids-dir]').forEach((b) => {
         b.classList.toggle('active', b.dataset.fidsDir === this.fidsDirFilter);
       });
-      this.renderFidsTable();
+      this.renderActiveHubTab(true);
     });
 
     this.root.querySelector('#fids-term-group')!.addEventListener('click', (e) => {
@@ -382,15 +492,57 @@ export class TinyShaHud {
       this.root.querySelectorAll<HTMLButtonElement>('[data-fids-term]').forEach((b) => {
         b.classList.toggle('active', b.dataset.fidsTerm === this.fidsTermFilter);
       });
-      this.renderFidsTable();
+      this.renderActiveHubTab(true);
     });
 
-    const fidsSearch = this.root.querySelector<HTMLInputElement>('#fids-search')!;
-    fidsSearch.addEventListener('input', () => {
-      this.fidsSearchQuery = fidsSearch.value.trim().toLowerCase();
-      this.renderFidsTable();
+    this.root.querySelector('#hsr-role-group')!.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-hsr-role]');
+      if (!btn?.dataset.hsrRole) return;
+      this.hsrRoleFilter = btn.dataset.hsrRole as 'ALL' | 'ORIGINATING' | 'TERMINATING' | 'THROUGH';
+      this.root.querySelectorAll<HTMLButtonElement>('[data-hsr-role]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.hsrRole === this.hsrRoleFilter);
+      });
+      this.renderActiveHubTab(true);
     });
 
+    this.root.querySelector('#hsr-yard-group')!.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-hsr-yard]');
+      if (!btn?.dataset.hsrYard) return;
+      this.hsrYardFilter = btn.dataset.hsrYard as 'ALL' | 'HIGH_SPEED' | 'COMPREHENSIVE';
+      this.root.querySelectorAll<HTMLButtonElement>('[data-hsr-yard]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.hsrYard === this.hsrYardFilter);
+      });
+      this.renderActiveHubTab(true);
+    });
+
+    this.root.querySelector('#metro-station-group')!.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-metro-station]');
+      if (!btn?.dataset.metroStation) return;
+      this.metroStationFilter = btn.dataset.metroStation as 'ALL' | MetroStationKey;
+      this.root.querySelectorAll<HTMLButtonElement>('[data-metro-station]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.metroStation === this.metroStationFilter);
+      });
+      this.renderActiveHubTab(true);
+    });
+
+    this.root.querySelector('#bus-hub-group')!.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-bus-hub]');
+      if (!btn?.dataset.busHub) return;
+      this.busHubFilter = btn.dataset.busHub as 'ALL' | BusHubId;
+      this.root.querySelectorAll<HTMLButtonElement>('[data-bus-hub]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.busHub === this.busHubFilter);
+      });
+      this.renderActiveHubTab(true);
+    });
+
+    // Keep #fids-search outside dynamic lists so input focus is never lost!
+    this.fidsSearchEl.addEventListener('input', () => {
+      this.fidsSearchQuery = this.fidsSearchEl.value.trim().toLowerCase();
+      this.renderActiveHubTab(true);
+    });
+  }
+
+  private bindDataSourceControls(): void {
     const vfInput = this.root.querySelector<HTMLInputElement>('#input-vf-key')!;
     const readsbInput = this.root.querySelector<HTMLInputElement>('#input-readsb-url')!;
     const fr24Input = this.root.querySelector<HTMLInputElement>('#input-fr24-token')!;
@@ -422,13 +574,53 @@ export class TinyShaHud {
         fr24Token: fr24Input.value.trim(),
       });
     });
+  }
 
-    const toggleDispatchBtn = this.root.querySelector<HTMLButtonElement>('#btn-toggle-dispatch')!;
-    toggleDispatchBtn.addEventListener('click', () => {
-      this.dispatchCollapsed = !this.dispatchCollapsed;
-      this.dispatchCardBodyEl.classList.toggle('hidden', this.dispatchCollapsed);
-      toggleDispatchBtn.textContent = this.dispatchCollapsed ? '展开' : '收起';
+  private switchHubTab(tab: HubBoardTab): void {
+    this.activeHubTab = tab;
+    this.root.querySelectorAll<HTMLButtonElement>('[data-hub-tab]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.hubTab === tab);
     });
+    this.root.querySelector('#filter-set-flight')!.classList.toggle('hidden', tab !== 'flight');
+    this.root.querySelector('#filter-set-hsr')!.classList.toggle('hidden', tab !== 'hsr');
+    this.root.querySelector('#filter-set-metro')!.classList.toggle('hidden', tab !== 'metro');
+    this.root.querySelector('#filter-set-bus')!.classList.toggle('hidden', tab !== 'bus');
+
+    const placeholders: Record<HubBoardTab, string> = {
+      flight: '搜索航班 / 城市 / 机型 / 登机口...',
+      hsr: '搜索车次 / 车站 / 车型 / 检票口...',
+      metro: '搜索线路 / 方向 / 车站...',
+      bus: '搜索公交线路 / 终点站 / 途径站...',
+    };
+    this.fidsSearchEl.placeholder = placeholders[tab];
+    this.hubBoardBodyEl.scrollTop = 0;
+
+    if (tab === 'flight') {
+      this.lastFidsRows = this.actions.onFidsOpen();
+    }
+    this.updateBoardTitle();
+    this.renderActiveHubTab(true);
+  }
+
+  private updateBoardTitle(): void {
+    const m = this.lastStateMeta;
+    if (this.activeHubTab === 'flight') {
+      this.fidsTitleEl.textContent = m.hasVariFlightSchedule
+        ? m.variFlightIsSample
+          ? `上海虹桥国际机场 · 进出港航显大屏 (教学样本 ${m.variFlightDate} · ${m.variFlightCount}班)`
+          : m.variFlightIsStale
+            ? `上海虹桥国际机场 · 进出港航显大屏 (缓存 ${m.variFlightDate} · ${m.variFlightCount}班)`
+            : `上海虹桥国际机场 · 今日真实进出港航显 (${m.variFlightDate} · ${m.variFlightCount}班)`
+        : '上海虹桥国际机场 · 进出港航显大屏 (本地仿真班表)';
+    } else if (this.activeHubTab === 'hsr') {
+      const dateStr = m.hsrSnapshotDate || '今日';
+      const cntStr = m.hsrTotalCount > 0 ? ` · ${m.hsrTotalCount}趟` : '';
+      this.fidsTitleEl.textContent = `上海虹桥站 · 高铁动车组运行大屏 (${dateStr}${cntStr})`;
+    } else if (this.activeHubTab === 'metro') {
+      this.fidsTitleEl.textContent = '虹桥枢纽 · 轨道交通与市域机场线实时发车看板';
+    } else {
+      this.fidsTitleEl.textContent = '虹桥枢纽 · 东/西交通中心及 T1 公交专线发车大屏';
+    }
   }
 
   public isFidsOpen(): boolean {
@@ -444,7 +636,26 @@ export class TinyShaHud {
     }, 3600);
   }
 
-  private renderFidsTable(): void {
+  private renderActiveHubTab(resetScroll = false): void {
+    const prevScroll = resetScroll ? 0 : this.hubBoardBodyEl.scrollTop;
+    this.lastBoardRenderMs = performance.now();
+
+    if (this.activeHubTab === 'flight') {
+      this.renderFlightTab();
+    } else if (this.activeHubTab === 'hsr') {
+      this.renderHsrTab();
+    } else if (this.activeHubTab === 'metro') {
+      this.renderMetroTab();
+    } else {
+      this.renderBusTab();
+    }
+
+    if (!resetScroll) {
+      this.hubBoardBodyEl.scrollTop = prevScroll;
+    }
+  }
+
+  private renderFlightTab(): void {
     const q = this.fidsSearchQuery;
     const filtered = this.lastFidsRows.filter((r) => {
       if (this.fidsDirFilter !== 'ALL' && r.direction !== this.fidsDirFilter) return false;
@@ -463,10 +674,10 @@ export class TinyShaHud {
 
     this.fidsHintEl.textContent =
       filtered.length > 120
-        ? `显示前 120 / 共 ${filtered.length} 班（全量 ${this.lastFidsRows.length} 班）`
-        : `显示 ${filtered.length} / 共 ${this.lastFidsRows.length} 班`;
+        ? `显示前 120 / 共 ${filtered.length} 班（全量 ${this.lastFidsRows.length} 班 · 点击行定位飞机）`
+        : `显示 ${filtered.length} / 共 ${this.lastFidsRows.length} 班 · 点击行定位飞机`;
 
-    this.fidsTbodyEl.innerHTML = filtered
+    const tbodyHtml = filtered
       .slice(0, 120)
       .map((r) => {
         const dirBadge =
@@ -483,7 +694,10 @@ export class TinyShaHud {
         const gateText = r.boardGate
           ? `${r.terminal} · ${r.boardGate}口`
           : `${r.terminal}-${r.gateId}`;
-        const subCheckin = r.checkinZone && r.checkinZone !== '--' ? `<div class="muted" style="font-size:10px;">${r.checkinZone}</div>` : '';
+        const subCheckin =
+          r.checkinZone && r.checkinZone !== '--'
+            ? `<div class="muted" style="font-size:10px;">${r.checkinZone}</div>`
+            : '';
         return `
           <tr class="fids-row" data-schedule-id="${r.scheduleId}">
             <td>${dirBadge}</td>
@@ -502,12 +716,271 @@ export class TinyShaHud {
       })
       .join('');
 
-    this.fidsTbodyEl.querySelectorAll<HTMLElement>('[data-schedule-id]').forEach((rowEl) => {
+    this.hubBoardBodyEl.innerHTML = `
+      <table class="fids-table">
+        <thead>
+          <tr>
+            <th>方向</th>
+            <th>航班号</th>
+            <th>航线</th>
+            <th>机型</th>
+            <th>航站/登机口</th>
+            <th>计划/预计</th>
+            <th>状态</th>
+          </tr>
+        </thead>
+        <tbody>${tbodyHtml}</tbody>
+      </table>
+    `;
+
+    this.hubBoardBodyEl.querySelectorAll<HTMLElement>('[data-schedule-id]').forEach((rowEl) => {
       rowEl.addEventListener('click', () => {
         const sid = rowEl.dataset.scheduleId;
         const found = this.lastFidsRows.find((r) => r.scheduleId === sid);
         if (found) {
           this.actions.onSelectFidsFlight(found);
+          this.fidsOpen = false;
+          this.fidsPanelEl.classList.add('hidden');
+        }
+      });
+    });
+  }
+
+  private renderHsrTab(): void {
+    const allRows = this.actions.onGetHsrRows();
+    const metaMap = this.actions.onGetHsrScheduleMap?.();
+    const q = this.fidsSearchQuery;
+
+    const filtered = allRows.filter((r) => {
+      if (this.hsrRoleFilter !== 'ALL' && r.role !== this.hsrRoleFilter) return false;
+      if (this.hsrYardFilter !== 'ALL' && r.yard !== this.hsrYardFilter) return false;
+      if (!q) return true;
+      const meta = metaMap?.get(r.trainCode);
+      const emuJoined = meta?.emuNos?.join(' ').toLowerCase() ?? '';
+      const prevNext = `${meta?.prevStation ?? ''} ${meta?.nextStation ?? ''}`.toLowerCase();
+      return (
+        r.trainCode.toLowerCase().includes(q) ||
+        r.startStation.toLowerCase().includes(q) ||
+        r.endStation.toLowerCase().includes(q) ||
+        r.emuModel.toLowerCase().includes(q) ||
+        r.gate.toLowerCase().includes(q) ||
+        r.yardLabel.toLowerCase().includes(q) ||
+        emuJoined.includes(q) ||
+        prevNext.includes(q)
+      );
+    });
+
+    this.fidsHintEl.textContent =
+      filtered.length > 140
+        ? `显示前 140 / 共 ${filtered.length} 趟（全天 ${allRows.length} 趟 · 点击车次立即发车并定位）`
+        : `显示 ${filtered.length} / 共 ${allRows.length} 趟 · 点击车次立即发车并定位`;
+
+    const tbodyHtml = filtered
+      .slice(0, 140)
+      .map((r) => {
+        const meta = metaMap?.get(r.trainCode);
+        const carBadge = `<span class="badge ${r.carCount === 16 ? 'badge-c919' : 'badge-hsr'}" style="margin-left:4px;">${r.carCount}编</span>`;
+        const emuNoLine = meta?.emuNos?.length
+          ? `<div class="muted" style="font-size:10px;">${meta.emuNos.join(' + ')}</div>`
+          : '';
+        const prevNextParts: string[] = [];
+        if (meta?.prevStation) prevNextParts.push(`前站 ${meta.prevStation}`);
+        if (meta?.nextStation) prevNextParts.push(`下站 ${meta.nextStation}`);
+        const prevNextLine = prevNextParts.length
+          ? `<div class="muted" style="font-size:10px;">${prevNextParts.join(' · ')}</div>`
+          : '';
+        const timeStr =
+          r.role === 'THROUGH'
+            ? `${r.arrivalStr} / ${r.departStr}`
+            : r.role === 'TERMINATING'
+              ? `到 ${r.arrivalStr}`
+              : `发 ${r.departStr}`;
+
+        return `
+          <tr class="fids-row" data-train-code="${r.trainCode}">
+            <td class="mono" style="font-weight:700;">
+              ${r.trainCode}${carBadge}
+              <div class="muted" style="font-size:10px;">${r.trainClass}</div>
+            </td>
+            <td class="mono">
+              ${r.emuModel}
+              ${emuNoLine}
+            </td>
+            <td>
+              <div style="font-weight:600;">${r.routeLabel}</div>
+              ${prevNextLine}
+            </td>
+            <td class="mono">
+              ${r.yardLabel} · ${r.track}股道
+              <div class="muted" style="font-size:10px;">检票口 ${r.gate}</div>
+            </td>
+            <td class="mono">${timeStr}</td>
+            <td><span class="fids-status ${r.statusTone}">${r.statusZh}</span></td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    this.hubBoardBodyEl.innerHTML = `
+      <table class="fids-table">
+        <thead>
+          <tr>
+            <th>车次</th>
+            <th>车型 / 车号</th>
+            <th>始发 - 终到</th>
+            <th>场别 / 检票口 / 股道</th>
+            <th>到/发时刻</th>
+            <th>状态</th>
+          </tr>
+        </thead>
+        <tbody>${tbodyHtml}</tbody>
+      </table>
+    `;
+
+    this.hubBoardBodyEl.querySelectorAll<HTMLElement>('[data-train-code]').forEach((rowEl) => {
+      rowEl.addEventListener('click', () => {
+        const code = rowEl.dataset.trainCode;
+        if (code) {
+          this.actions.onSelectHsrTrain(code);
+          this.fidsOpen = false;
+          this.fidsPanelEl.classList.add('hidden');
+        }
+      });
+    });
+  }
+
+  private renderMetroTab(): void {
+    const allRows = this.actions.onGetMetroRows();
+    const q = this.fidsSearchQuery;
+
+    const filtered = allRows.filter((r) => {
+      if (this.metroStationFilter !== 'ALL' && r.station !== this.metroStationFilter) return false;
+      if (!q) return true;
+      return (
+        r.lineName.toLowerCase().includes(q) ||
+        r.station.toLowerCase().includes(q) ||
+        r.directionLabel.toLowerCase().includes(q) ||
+        r.terminus.toLowerCase().includes(q)
+      );
+    });
+
+    this.fidsHintEl.textContent = `显示 ${filtered.length} 条站台发车方向 · 点击任意线路开启地下透视并追踪列车`;
+
+    const cardsHtml = filtered
+      .map((r) => {
+        const countdownHtml =
+          r.operating && r.nextMin !== null
+            ? `<div class="metro-countdown">
+                <span class="metro-next">下一班 <strong>${r.nextMin === 0 ? '即将进站' : `${r.nextMin}分`}</strong></span>
+                ${r.secondMin !== null ? `<span class="muted"> · 再下班 <strong>${r.secondMin}分</strong></span>` : ''}
+              </div>`
+            : `<div class="metro-countdown muted">${r.statusZh}</div>`;
+
+        return `
+          <div class="metro-card" data-metro-line="${r.lineId}" style="border-left:4px solid ${r.color};">
+            <div class="metro-card-top">
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span class="metro-line-badge" style="background:${r.color};">${r.lineName}</span>
+                <span style="font-weight:700;font-size:12px;">${r.station}</span>
+              </div>
+              <span class="fids-status ${r.operating ? 'cyan' : 'slate'}">${r.periodLabel}</span>
+            </div>
+            <div style="font-size:12px;font-weight:600;margin-top:4px;">往 ${r.terminus} 方向</div>
+            <div class="muted" style="font-size:10.5px;">${r.directionLabel}</div>
+            <div class="metro-card-bottom">
+              <span class="mono muted" style="font-size:10.5px;">首 ${r.firstTrain} · 末 ${r.lastTrain} · 约${r.headwayMin}分/班</span>
+              ${countdownHtml}
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    this.hubBoardBodyEl.innerHTML = `<div class="metro-card-grid">${cardsHtml}</div>`;
+
+    this.hubBoardBodyEl.querySelectorAll<HTMLElement>('[data-metro-line]').forEach((cardEl) => {
+      cardEl.addEventListener('click', () => {
+        const lineId = cardEl.dataset.metroLine;
+        if (lineId) {
+          this.actions.onSelectMetroLine(lineId);
+          this.fidsOpen = false;
+          this.fidsPanelEl.classList.add('hidden');
+        }
+      });
+    });
+  }
+
+  private renderBusTab(): void {
+    const allRows = this.actions.onGetBusRows();
+    const q = this.fidsSearchQuery;
+    const hour = getShanghaiHourInt();
+    const isLateNight = hour >= 23 || hour < 5;
+
+    const filtered = allRows.filter((r) => {
+      if (this.busHubFilter !== 'ALL' && r.hubId !== this.busHubFilter) return false;
+      if (!q) return true;
+      return (
+        r.routeNo.toLowerCase().includes(q) ||
+        r.hubName.toLowerCase().includes(q) ||
+        r.origin.toLowerCase().includes(q) ||
+        r.terminus.toLowerCase().includes(q) ||
+        r.keyStops.toLowerCase().includes(q) ||
+        r.bayLabel.toLowerCase().includes(q)
+      );
+    });
+
+    this.fidsHintEl.textContent = isLateNight
+      ? `🌙 夜间 23:00 后夜宵专线优先高亮 · 共 ${filtered.length} 条枢纽线路（点击定位车辆）`
+      : `显示 ${filtered.length} / 共 ${allRows.length} 条枢纽公交 · 点击线路定位运行车辆`;
+
+    const tbodyHtml = filtered
+      .map((r) => {
+        const nightCls = r.isNight && isLateNight ? ' bus-night-row' : '';
+        const badges = [
+          r.isNight ? '<span class="badge badge-c919" style="margin-left:4px;">🌙 夜宵</span>' : '',
+          r.isAirportExpress
+            ? '<span class="badge badge-takeoff" style="margin-left:4px;">✈️ 机场专线</span>'
+            : '',
+        ].join('');
+
+        return `
+          <tr class="fids-row${nightCls}" data-bus-route="${r.id}">
+            <td style="font-weight:700;">
+              <span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${r.color};margin-right:4px;"></span>
+              ${r.routeNo}${badges}
+            </td>
+            <td>
+              <div style="font-weight:600;">${r.origin} → ${r.terminus}</div>
+              <div class="muted" style="font-size:10px;">${r.hubName} · ${r.bayLabel} · 经 ${r.keyStops}</div>
+            </td>
+            <td class="mono">${r.fare}</td>
+            <td class="mono">${r.firstTrain} - ${r.lastTrain}</td>
+            <td><span class="fids-status ${r.statusTone}">${r.statusZh}</span></td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    this.hubBoardBodyEl.innerHTML = `
+      <table class="fids-table">
+        <thead>
+          <tr>
+            <th>线路</th>
+            <th>起讫站 & 站台</th>
+            <th>票价</th>
+            <th>首末班</th>
+            <th>下一班发车 / 状态</th>
+          </tr>
+        </thead>
+        <tbody>${tbodyHtml}</tbody>
+      </table>
+    `;
+
+    this.hubBoardBodyEl.querySelectorAll<HTMLElement>('[data-bus-route]').forEach((rowEl) => {
+      rowEl.addEventListener('click', () => {
+        const routeId = rowEl.dataset.busRoute;
+        if (routeId) {
+          this.actions.onSelectBusRoute(routeId);
           this.fidsOpen = false;
           this.fidsPanelEl.classList.add('hidden');
         }
@@ -525,8 +998,7 @@ export class TinyShaHud {
         second: '2-digit',
       }) + ' CST';
 
-    const statsEl = this.root.querySelector('#hud-stats')!;
-    statsEl.textContent = `${state.aircraftCount}机 · ${state.hsrCount}高铁`;
+    this.statsEl.textContent = `${state.aircraftCount}机 · ${state.hsrCount}高铁 · ${state.metroCount}铁 · ${state.busCount}交`;
 
     const mode: DataSourceMode = state.dataSourceConfig.mode;
     const isVfLoaded = mode === 'variflight' && state.hasVariFlightSchedule;
@@ -557,13 +1029,16 @@ export class TinyShaHud {
           : ''
     }`;
 
-    this.fidsTitleEl.textContent = state.hasVariFlightSchedule
-      ? isVfSample
-        ? `上海虹桥国际机场 · 进出港航显大屏 (教学样本快照 ${state.dataSourceStatus.variFlightDate} · ${state.dataSourceStatus.variFlightCount}班)`
-        : isVfStale
-          ? `上海虹桥国际机场 · 进出港航显大屏 (非今日缓存 ${state.dataSourceStatus.variFlightDate} · ${state.dataSourceStatus.variFlightCount}班)`
-          : `上海虹桥国际机场 · 今日真实进出港航显 (${state.dataSourceStatus.variFlightDate} 飞常准实况 · ${state.dataSourceStatus.variFlightCount}班)`
-      : '上海虹桥国际机场 · 进出港航显大屏 (本地仿真班表)';
+    this.lastStateMeta = {
+      hasVariFlightSchedule: state.hasVariFlightSchedule,
+      variFlightDate: state.dataSourceStatus.variFlightDate,
+      variFlightCount: state.dataSourceStatus.variFlightCount,
+      variFlightIsSample: isVfSample,
+      variFlightIsStale: isVfStale,
+      hsrSnapshotDate: state.hsrSnapshotDate,
+      hsrTotalCount: state.hsrTotalCount,
+    };
+    this.updateBoardTitle();
 
     this.dsStatusEl.textContent = `状态：${state.dataSourceStatus.message}${
       state.dataSourceStatus.lastPollTime ? ` · 更新于 ${state.dataSourceStatus.lastPollTime}` : ''
@@ -626,8 +1101,15 @@ export class TinyShaHud {
 
     const rowsChanged = state.fidsRows !== this.lastFidsRows;
     this.lastFidsRows = state.fidsRows;
-    if (this.fidsOpen && rowsChanged) {
-      this.renderFidsTable();
+    if (this.fidsOpen) {
+      if (this.activeHubTab === 'flight' && rowsChanged) {
+        this.renderActiveHubTab(false);
+      } else if (
+        this.activeHubTab !== 'flight' &&
+        performance.now() - this.lastBoardRenderMs >= 3000
+      ) {
+        this.renderActiveHubTab(false);
+      }
     }
 
     this.eggCountEl.textContent = String(state.discoveredEggs.size);
@@ -786,34 +1268,115 @@ export class TinyShaHud {
     } else if (selected.kind === 'hsr') {
       const tr = selected.train;
       const isFollowing = state.followEntityId === tr.id;
-      const sig = `hsr:${tr.id}:${tr.status}:${Math.round(tr.speedKmh)}:${isFollowing}`;
+      const sig = `hsr:${tr.id}:${tr.trainNo}:${tr.status}:${Math.round(tr.speedKmh)}:${isFollowing}`;
       if (sig === this.lastInspectorSignature) return;
       this.lastInspectorSignature = sig;
 
-      const stLabel = tr.status === 'BOARDING' ? '站台停靠上下客' : tr.status === 'ARRIVING' ? '进站减速' : '出站加速';
+      const stLabel =
+        tr.status === 'BOARDING'
+          ? '站台停靠上下客'
+          : tr.status === 'ARRIVING'
+            ? '进站减速'
+            : '出站加速';
+      const yardLabel = tr.yard === 'COMPREHENSIVE' ? '综合场' : '高速场';
+      const emuLabel = tr.emuModel || tr.model;
+      const emuNosStr = tr.emuNos?.length ? tr.emuNos.join(' + ') : '';
+      const subStationParts: string[] = [];
+      if (tr.prevStation) subStationParts.push(`前站 ${tr.prevStation}`);
+      if (tr.nextStation) subStationParts.push(`下站 ${tr.nextStation}`);
+
       this.inspectorContainerEl.innerHTML = `
         <div class="card">
           <div class="card-header">
             <div class="card-title">
-              <span class="badge badge-hsr">${tr.model}</span>
-              <span>${tr.trainNo} 次复兴号动车组</span>
+              <span class="badge badge-hsr">${emuLabel}</span>
+              <span class="badge ${tr.carCount === 16 ? 'badge-c919' : 'badge-taxi'}">${tr.carCount}编组</span>
+              <span>${tr.trainNo} 次</span>
             </div>
             <div style="display:flex;gap:4px;">
               <button class="icon-btn" id="btn-follow">${isFollowing ? '取消追踪' : '追踪镜头'}</button>
               <button class="icon-btn" id="btn-close-insp">✕</button>
             </div>
           </div>
-          <div class="muted" style="font-size:11px;margin-bottom:6px;">${tr.route}</div>
+          <div style="font-size:12px;font-weight:600;margin-bottom:2px;">${tr.startStation && tr.endStation ? `${tr.startStation} → ${tr.endStation}` : tr.route}</div>
+          ${subStationParts.length ? `<div class="muted" style="font-size:10.5px;margin-bottom:4px;">${subStationParts.join(' · ')}</div>` : ''}
+          ${emuNosStr ? `<div class="muted mono" style="font-size:10.5px;margin-bottom:6px;">车号: ${emuNosStr}</div>` : ''}
           <div class="grid-2">
-            <div class="kv"><div class="kv-label">停靠站台</div><div class="kv-val">${tr.platform}</div></div>
+            <div class="kv"><div class="kv-label">场别 / 站台 / 检票</div><div class="kv-val mono">${yardLabel} · ${tr.platform} (${tr.gate})</div></div>
             <div class="kv"><div class="kv-label">运行速度</div><div class="kv-val mono">${Math.round(tr.speedKmh)} km/h</div></div>
             <div class="kv"><div class="kv-label">当前状态</div><div class="kv-val">${stLabel}</div></div>
-            <div class="kv"><div class="kv-label">编组</div><div class="kv-val">8节动车组</div></div>
+            <div class="kv"><div class="kv-label">时刻 / 编组</div><div class="kv-val mono">${tr.schedTimeStr || '--:--'} · ${tr.carCount}节</div></div>
           </div>
         </div>
       `;
       this.inspectorContainerEl.querySelector('#btn-follow')?.addEventListener('click', () => {
         this.actions.onToggleFollow(tr.id);
+      });
+    } else if (selected.kind === 'metro') {
+      const m = selected.train;
+      const isFollowing = state.followEntityId === m.id;
+      const sig = `metro:${m.id}:${m.nextMin}:${m.statusZh}:${isFollowing}`;
+      if (sig === this.lastInspectorSignature) return;
+      this.lastInspectorSignature = sig;
+
+      this.inspectorContainerEl.innerHTML = `
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">
+              <span class="metro-line-badge" style="background:${m.color};">${m.lineName}</span>
+              <span>地下轨道列车</span>
+            </div>
+            <div style="display:flex;gap:4px;">
+              <button class="icon-btn" id="btn-follow">${isFollowing ? '取消追踪' : '追踪镜头'}</button>
+              <button class="icon-btn" id="btn-close-insp">✕</button>
+            </div>
+          </div>
+          <div style="font-size:12px;font-weight:600;margin-bottom:6px;">往 ${m.terminus} 方向</div>
+          <div class="grid-2">
+            <div class="kv"><div class="kv-label">下一班倒计时</div><div class="kv-val mono">${m.nextMin !== null ? (m.nextMin === 0 ? '即将进站' : `${m.nextMin} 分钟`) : '--'}</div></div>
+            <div class="kv"><div class="kv-label">运营状态</div><div class="kv-val">${m.statusZh}</div></div>
+          </div>
+        </div>
+      `;
+      this.inspectorContainerEl.querySelector('#btn-follow')?.addEventListener('click', () => {
+        this.actions.onToggleFollow(m.id);
+      });
+    } else if (selected.kind === 'bus') {
+      const b = selected.bus;
+      const isFollowing = state.followEntityId === b.id;
+      const sig = `bus:${b.id}:${b.nextMin}:${b.statusZh}:${isFollowing}`;
+      if (sig === this.lastInspectorSignature) return;
+      this.lastInspectorSignature = sig;
+
+      const badge = b.isNight
+        ? '<span class="badge badge-c919">🌙 夜宵</span>'
+        : b.isAirportExpress
+          ? '<span class="badge badge-takeoff">✈️ 机场专线</span>'
+          : '<span class="badge badge-land">枢纽公交</span>';
+
+      this.inspectorContainerEl.innerHTML = `
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">
+              <span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${b.color};"></span>
+              <span>${b.routeNo}</span>
+              ${badge}
+            </div>
+            <div style="display:flex;gap:4px;">
+              <button class="icon-btn" id="btn-follow">${isFollowing ? '取消追踪' : '追踪镜头'}</button>
+              <button class="icon-btn" id="btn-close-insp">✕</button>
+            </div>
+          </div>
+          <div style="font-size:12px;font-weight:600;margin-bottom:4px;">${b.hubName} → ${b.terminus}</div>
+          <div class="muted" style="font-size:11px;margin-bottom:6px;">候车站台：${b.bayLabel}</div>
+          <div class="grid-2">
+            <div class="kv"><div class="kv-label">票价</div><div class="kv-val mono">${b.fare}</div></div>
+            <div class="kv"><div class="kv-label">下一班 / 状态</div><div class="kv-val">${b.statusZh}</div></div>
+          </div>
+        </div>
+      `;
+      this.inspectorContainerEl.querySelector('#btn-follow')?.addEventListener('click', () => {
+        this.actions.onToggleFollow(b.id);
       });
     } else {
       const egg = selected.egg;

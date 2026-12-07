@@ -62,20 +62,22 @@ function connect(aId: string, bId: string, name?: string, isRunwayLink = false):
 // Key Y-latitudes for Hongqiao taxiway spine
 const Y_LEVELS = [1520, 1445, 1245, 1020, 650, 200, -250, -780, -1120, -1467, -1756, -1830];
 
-// 1. Build parallel taxiway spines:
-//    K (x=-575), H (west of 18R/36L), R18R (18R/36L), C (center), R18L (18L/36R), A (east of 18L/36R)
+// 1. Build parallel taxiway spines calibrated to real OSM Terminal 2 & runways:
+//    K (x=-465, 90m+ east of T2 finger tips at x=-555), H (rwy18RX - 102m),
+//    R18R (18R/36L), C (center), R18L (18L/36R), A (east of 18L/36R)
 for (const y of Y_LEVELS) {
   if (y <= 1280 && y >= -1500) {
-    addNode(`K_${y}`, -575, y, 'taxiway', 'K');
-  }
-  if (y <= 1280 && y >= -1500) {
-    addNode(`H_${y}`, rwy18RX(y) - 135, y, 'taxiway', 'H');
+    addNode(`K_${y}`, -465, y, 'taxiway', 'K');
+    addNode(`H_${y}`, rwy18RX(y) - 102, y, 'taxiway', 'H');
   }
   if (y <= 1445 && y >= -1467) {
     addNode(`R18R_${y}`, rwy18RX(y), y, 'runway', '18R/36L');
   }
   if (y <= 1520 && y >= -1830) {
-    const cx = (rwy18RX(Math.max(-1467, Math.min(1245, y))) + rwy18LX(Math.max(-1756, Math.min(1445, y)))) / 2;
+    const cx =
+      (rwy18RX(Math.max(-1467, Math.min(1245, y))) +
+        rwy18LX(Math.max(-1756, Math.min(1445, y)))) /
+      2;
     addNode(`C_${y}`, cx, y, 'taxiway', 'C');
   }
   if (y <= 1445 && y >= -1756) {
@@ -86,6 +88,9 @@ for (const y of Y_LEVELS) {
     addNode(`A_${y}`, lx + 165, y, 'taxiway', 'A');
   }
 }
+
+// Intermediate K node north of China Eastern Hangar for FBO south exit
+addNode('K_-1380', -465, -1380, 'taxiway', 'K');
 
 // Connect vertical spines
 function connectChain(prefix: string, ys: number[], name: string, isRunwayLink = false): void {
@@ -98,16 +103,17 @@ function connectChain(prefix: string, ys: number[], name: string, isRunwayLink =
   }
 }
 
-const kYs = [1245, 1020, 650, 200, -250, -780, -1120, -1467];
-connectChain('K', kYs, 'K');
-connectChain('H', kYs, 'H');
+const kSpineYs = [1245, 1020, 650, 200, -250, -780, -1120, -1380, -1467];
+const hSpineYs = [1245, 1020, 650, 200, -250, -780, -1120, -1467];
+connectChain('K', kSpineYs, 'K');
+connectChain('H', hSpineYs, 'H');
 connectChain('R18R', [1245, 1020, 650, 200, -250, -780, -1120, -1467], '18R/36L', true);
 connectChain('C', Y_LEVELS, 'C');
 connectChain('R18L', [1445, 1245, 1020, 650, 200, -250, -780, -1120, -1467, -1756], '18L/36R', true);
 connectChain('A', Y_LEVELS, 'A');
 
 // Crossovers between K <-> H
-for (const y of [1245, 1020, 650, 200, -250, -780, -1120, -1467]) {
+for (const y of hSpineYs) {
   connect(`K_${y}`, `H_${y}`, 'H-K');
 }
 
@@ -130,21 +136,28 @@ connect('K_-1467', 'C_-1830', 'S-Bypass');
 connect('H_-1467', 'C_-1830', 'S-Bypass');
 connect('C_-1830', 'A_-1830', 'S-Bypass');
 
-// 2. T2 Apron Lane (x = -675) & T2 Gates (201..218 + remote 251..254)
-const t2LaneYs = [1080, 960, 840, 640, 520, 400, 280, 110, -10, -130, -250, -370, -490, -720, -840, -960, -1080];
+// 2. T2 Apron Lane (x = -525, cleanly between T2 finger tips at -555 and Taxiway K at -465)
+//    & T2 Gates positioned outside every vertex of OSM 2号航站楼 (relation/21913345)
+const t2LaneYs = [
+  1020, 890, 765,
+  590, 480, 370, 265,
+  -25, -100, -175, -250, -325,
+  -575, -675, -775, -875, -975,
+];
 for (const y of t2LaneYs) {
-  addNode(`T2L_${y}`, -675, y, 'apron', 'T2-Apron');
+  addNode(`T2L_${y}`, -525, y, 'apron', 'T2-Apron');
 }
 for (let i = 0; i < t2LaneYs.length - 1; i++) {
   connect(`T2L_${t2LaneYs[i]}`, `T2L_${t2LaneYs[i + 1]}`, 'T2-Apron');
 }
+
 // Link T2 Apron Lane to Taxiway K
-connect('T2L_1080', 'K_1020', 'T2-N');
-connect('T2L_640', 'K_650', 'T2-C1');
-connect('T2L_280', 'K_200', 'T2-C2');
-connect('T2L_-250', 'K_-250', 'T2-C3');
-connect('T2L_-720', 'K_-780', 'T2-S1');
-connect('T2L_-1080', 'K_-1120', 'T2-S2');
+connect('T2L_1020', 'K_1020', 'T2-N');
+connect('T2L_590', 'K_650', 'T2-N2');
+connect('T2L_265', 'K_200', 'T2-C1');
+connect('T2L_-250', 'K_-250', 'T2-C2');
+connect('T2L_-775', 'K_-780', 'T2-S1');
+connect('T2L_-975', 'K_-1120', 'T2-S2');
 
 interface GateDefSeed {
   id: string;
@@ -156,27 +169,27 @@ interface GateDefSeed {
 }
 
 const T2_GATE_SEEDS: GateDefSeed[] = [
-  // Remote north stands
-  { id: '251', y: 1080, laneY: 1080, x: -755, wide: false, remote: true },
-  { id: '252', y: 960, laneY: 960, x: -755, wide: false, remote: true },
-  { id: '253', y: 840, laneY: 840, x: -755, wide: true, remote: true },
-  // North pier
-  { id: '201', y: 640, laneY: 640, x: -745, wide: false },
-  { id: '202', y: 520, laneY: 520, x: -745, wide: false },
-  { id: '203', y: 400, laneY: 400, x: -745, wide: true },
-  { id: '204', y: 280, laneY: 280, x: -745, wide: false },
-  // Center pier
-  { id: '205', y: 110, laneY: 110, x: -735, wide: true },
-  { id: '206', y: -10, laneY: -10, x: -735, wide: true },
-  { id: '207', y: -130, laneY: -130, x: -735, wide: false },
-  { id: '208', y: -250, laneY: -250, x: -735, wide: true },
-  { id: '209', y: -370, laneY: -370, x: -735, wide: false },
-  { id: '210', y: -490, laneY: -490, x: -735, wide: true },
-  // South pier
-  { id: '211', y: -720, laneY: -720, x: -745, wide: false },
-  { id: '212', y: -840, laneY: -840, x: -745, wide: true },
-  { id: '213', y: -960, laneY: -960, x: -745, wide: false },
-  { id: '214', y: -1080, laneY: -1080, x: -745, wide: false },
+  // North remote stands (y = 760..1040)
+  { id: '251', y: 1020, laneY: 1020, x: -760, wide: false, remote: true },
+  { id: '252', y: 890, laneY: 890, x: -760, wide: false, remote: true },
+  { id: '253', y: 765, laneY: 765, x: -760, wide: true, remote: true },
+  // North bay (y = 260..600, north of OSM north finger y=80..118, east of x=-990)
+  { id: '201', y: 590, laneY: 590, x: -780, wide: false },
+  { id: '202', y: 480, laneY: 480, x: -780, wide: false },
+  { id: '203', y: 370, laneY: 370, x: -780, wide: true },
+  { id: '204', y: 265, laneY: 265, x: -780, wide: false },
+  // Center bay (y = -20..-330, between north/south fingers, east of recessed wall x=-895..-879)
+  { id: '205', y: -25, laneY: -25, x: -780, wide: true },
+  { id: '206', y: -100, laneY: -100, x: -780, wide: true },
+  { id: '207', y: -175, laneY: -175, x: -780, wide: false },
+  { id: '208', y: -250, laneY: -250, x: -780, wide: true },
+  { id: '209', y: -325, laneY: -325, x: -780, wide: false },
+  // South bay (y = -570..-980, south of OSM south finger y=-457..-420, east of x=-954)
+  { id: '210', y: -575, laneY: -575, x: -780, wide: true },
+  { id: '211', y: -675, laneY: -675, x: -780, wide: false },
+  { id: '212', y: -775, laneY: -775, x: -780, wide: true },
+  { id: '213', y: -875, laneY: -875, x: -780, wide: false },
+  { id: '214', y: -975, laneY: -975, x: -780, wide: false },
 ];
 
 for (const g of T2_GATE_SEEDS) {
@@ -197,10 +210,10 @@ for (const g of T2_GATE_SEEDS) {
   });
 }
 
-// 3. T1 Apron Lane (x = +515) & T1 Gates (101..108)
+// 3. T1 Apron Lane (x = +505) & T1 Gates (101..108 at x = 610..630, west of OSM 1号航站楼 minX = 673.5)
 const t1LaneYs = [250, 140, 30, -80, -230, -350, -470, -580];
 for (const y of t1LaneYs) {
-  addNode(`T1L_${y}`, 515, y, 'apron', 'T1-Apron');
+  addNode(`T1L_${y}`, 505, y, 'apron', 'T1-Apron');
 }
 for (let i = 0; i < t1LaneYs.length - 1; i++) {
   connect(`T1L_${t1LaneYs[i]}`, `T1L_${t1LaneYs[i + 1]}`, 'T1-Apron');
@@ -210,14 +223,14 @@ connect('T1L_-230', 'A_-250', 'T1-C');
 connect('T1L_-580', 'A_-780', 'T1-S');
 
 const T1_GATE_SEEDS: GateDefSeed[] = [
-  { id: '101', y: 250, laneY: 250, x: 640, wide: false },
-  { id: '102', y: 140, laneY: 140, x: 640, wide: true },
-  { id: '103', y: 30, laneY: 30, x: 640, wide: false },
-  { id: '104', y: -80, laneY: -80, x: 640, wide: true },
-  { id: '105', y: -230, laneY: -230, x: 645, wide: true },
-  { id: '106', y: -350, laneY: -350, x: 645, wide: false },
-  { id: '107', y: -470, laneY: -470, x: 640, wide: false },
-  { id: '108', y: -580, laneY: -580, x: 635, wide: true },
+  { id: '101', y: 250, laneY: 250, x: 620, wide: false },
+  { id: '102', y: 140, laneY: 140, x: 620, wide: true },
+  { id: '103', y: 30, laneY: 30, x: 620, wide: false },
+  { id: '104', y: -80, laneY: -80, x: 620, wide: true },
+  { id: '105', y: -230, laneY: -230, x: 625, wide: true },
+  { id: '106', y: -350, laneY: -350, x: 625, wide: false },
+  { id: '107', y: -470, laneY: -470, x: 620, wide: false },
+  { id: '108', y: -580, laneY: -580, x: 615, wide: true },
 ];
 
 for (const g of T1_GATE_SEEDS) {
@@ -237,29 +250,30 @@ for (const g of T1_GATE_SEEDS) {
   });
 }
 
-// 4. Hongqiao Business Aviation Base (FBO) Apron & Stands (south of T2)
-const fboLaneYs = [-1230, -1310, -1390];
+// 4. Hongqiao Business Aviation Base (FBO) Apron & Stands (south of T2, clear of OSM towers & MU hangar)
+const fboLaneYs = [-1240, -1320, -1400];
 for (const y of fboLaneYs) {
   addNode(`FBOL_${y}`, -675, y, 'apron', 'FBO-Apron');
 }
-connect('FBOL_-1230', 'FBOL_-1310', 'FBO-Apron');
-connect('FBOL_-1310', 'FBOL_-1390', 'FBO-Apron');
-connect('T2L_-1080', 'FBOL_-1230', 'FBO-Link');
-connect('FBOL_-1390', 'K_-1467', 'FBO-S');
+connect('FBOL_-1240', 'FBOL_-1320', 'FBO-Apron');
+connect('FBOL_-1320', 'FBOL_-1400', 'FBO-Apron');
+connect('T2L_-975', 'FBOL_-1240', 'FBO-Link');
+connect('FBOL_-1240', 'K_-1120', 'FBO-N');
+connect('FBOL_-1400', 'K_-1380', 'FBO-S');
 
 for (let i = 0; i < fboLaneYs.length; i++) {
   const y = fboLaneYs[i];
   const id = `FBO${i + 1}`;
   const nodeId = `G_${id}`;
   const pushId = `FBOL_${y}`;
-  addNode(nodeId, -760, y, 'gate', id);
+  addNode(nodeId, -765, y, 'gate', id);
   connect(nodeId, pushId, `Stand-${id}`);
   GATES.push({
     id,
     terminal: 'FBO',
     nodeId,
     pushbackNodeId: pushId,
-    x: -760,
+    x: -765,
     y,
     parkedHeading: 270,
     isWidebodyCapable: false,

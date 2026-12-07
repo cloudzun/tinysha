@@ -2,17 +2,22 @@ import type { MetarData, RunwayFlow } from '../data/metar';
 import type { AircraftState } from '../data/provider';
 import type { SmokeParticle } from '../sim/flightSim';
 import { GATES, TAXI_SEGMENTS } from '../sim/taxiGraph';
-import type { HongqiaoTransitSimulator, HsrTrain } from '../sim/transitSim';
+import type {
+  HongqiaoTransitSimulator,
+  HsrTrain,
+  HubBus,
+  MetroTrain,
+} from '../sim/transitSim';
 import {
   APRONS,
-  BUILDINGS,
+  BUS_HUBS,
   EASTER_EGGS,
-  GTC_SKYLIGHTS,
   HIGHWAYS,
   METRO_LINES,
+  OSM_BUILDINGS,
+  OSM_RAIL_LINES,
   RAIL_TRACKS,
   RUNWAYS,
-  SKYBRIDGES,
   TRAFFIC_LIGHTS,
   type EasterEggLandmark,
   type Point2D,
@@ -44,6 +49,8 @@ export interface RenderOptions {
 export type PickedEntity =
   | { kind: 'aircraft'; aircraft: AircraftState }
   | { kind: 'hsr'; train: HsrTrain }
+  | { kind: 'metro'; train: MetroTrain }
+  | { kind: 'bus'; bus: HubBus }
   | { kind: 'egg'; egg: EasterEggLandmark };
 
 interface RainDrop {
@@ -51,6 +58,77 @@ interface RainDrop {
   y: number;
   len: number;
   spd: number;
+}
+
+function tracePolygonRings(
+  ctx: CanvasRenderingContext2D,
+  rings: Point2D[][],
+  holes: Point2D[][],
+  offsetX = 0,
+  offsetY = 0,
+): void {
+  ctx.beginPath();
+  for (const ring of rings) {
+    for (let i = 0; i < ring.length; i++) {
+      const p = ring[i];
+      if (i === 0) ctx.moveTo(p.x + offsetX, p.y + offsetY);
+      else ctx.lineTo(p.x + offsetX, p.y + offsetY);
+    }
+    ctx.closePath();
+  }
+  for (const hole of holes) {
+    for (let i = 0; i < hole.length; i++) {
+      const p = hole[i];
+      if (i === 0) ctx.moveTo(p.x + offsetX, p.y + offsetY);
+      else ctx.lineTo(p.x + offsetX, p.y + offsetY);
+    }
+    ctx.closePath();
+  }
+}
+
+function getPolygonBounds(rings: Point2D[][]): {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  cx: number;
+  cy: number;
+} {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const ring of rings) {
+    for (const p of ring) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+  }
+  return {
+    minX,
+    maxX,
+    minY,
+    maxY,
+    cx: (minX + maxX) / 2,
+    cy: (minY + maxY) / 2,
+  };
+}
+
+function resolveHsrLivery(emuModel: string, fallbackModel: 'CR400AF' | 'CR400BF'): {
+  stripe: string;
+  body: string;
+  nose: string;
+} {
+  const upper = (emuModel || fallbackModel).toUpperCase();
+  if (upper.startsWith('CRH')) {
+    return { stripe: '#2563EB', body: '#F8FAFC', nose: '#1D4ED8' };
+  }
+  if (upper.includes('CR400BF')) {
+    return { stripe: '#D97706', body: '#FEFCE8', nose: '#B45309' };
+  }
+  return { stripe: '#DC2626', body: '#F8FAFC', nose: '#991B1B' };
 }
 
 export class HongqiaoRenderer {
@@ -142,6 +220,7 @@ export class HongqiaoRenderer {
     screenY: number,
     aircraft: AircraftState[],
     transit: HongqiaoTransitSimulator,
+    showMetro = true,
   ): PickedEntity | null {
     const w = this.screenToWorld(screenX, screenY);
     const pickRadius = Math.max(26, 22 / this.camera.zoom);
@@ -158,16 +237,47 @@ export class HongqiaoRenderer {
     }
     if (bestAc) return { kind: 'aircraft', aircraft: bestAc };
 
-    // 2. Check HSR trains
+    // 2. Check HSR trains (oriented 8-car / 16-car bounding check)
     for (const train of transit.hsrTrains) {
-      const dx = Math.abs(train.x - w.x);
-      const dy = Math.abs(train.y - w.y);
-      if (dx < Math.max(20, 18 / this.camera.zoom) && dy < 115) {
+      const carCount = train.carCount === 16 ? 16 : 8;
+      const halfLen = (carCount * 23.2) / 2 + 12;
+      const rad = (train.heading * Math.PI) / 180;
+      const vx = w.x - train.x;
+      const vy = w.y - train.y;
+      const along = vx * Math.sin(rad) + vy * Math.cos(rad);
+      const perp = vx * Math.cos(rad) - vy * Math.sin(rad);
+      if (Math.abs(perp) < Math.max(16, 14 / this.camera.zoom) && Math.abs(along) < halfLen) {
         return { kind: 'hsr', train };
       }
     }
 
-    // 3. Check Easter Eggs
+    // 3. Check Hub Buses
+    let bestBus: HubBus | null = null;
+    let bestBusDist = Math.max(18, 16 / this.camera.zoom);
+    for (const bus of transit.hubBuses) {
+      const d = Math.hypot(bus.x - w.x, bus.y - w.y);
+      if (d < bestBusDist) {
+        bestBusDist = d;
+        bestBus = bus;
+      }
+    }
+    if (bestBus) return { kind: 'bus', bus: bestBus };
+
+    // 4. Check Metro trains (when underground X-ray layer is visible)
+    if (showMetro) {
+      let bestMetro: MetroTrain | null = null;
+      let bestMetroDist = Math.max(24, 18 / this.camera.zoom);
+      for (const m of transit.metroTrains) {
+        const d = Math.hypot(m.x - w.x, m.y - w.y);
+        if (d < bestMetroDist) {
+          bestMetroDist = d;
+          bestMetro = m;
+        }
+      }
+      if (bestMetro) return { kind: 'metro', train: bestMetro };
+    }
+
+    // 5. Check Easter Eggs
     for (const egg of EASTER_EGGS) {
       if (Math.hypot(egg.pos.x - w.x, egg.pos.y - w.y) < Math.max(egg.radius, pickRadius)) {
         return { kind: 'egg', egg };
@@ -194,16 +304,17 @@ export class HongqiaoRenderer {
       this.canvas.height = targetH;
     }
 
-    // Smooth camera follow & damping
+    // Smooth camera follow & damping across all entity types
     if (this.camera.followEntityId) {
-      const ac = aircraft.find((a) => a.id === this.camera.followEntityId);
-      const tr = transit.hsrTrains.find((t) => t.id === this.camera.followEntityId);
-      if (ac) {
-        this.camera.targetX = ac.x;
-        this.camera.targetY = ac.y;
-      } else if (tr) {
-        this.camera.targetX = tr.x;
-        this.camera.targetY = tr.y;
+      const id = this.camera.followEntityId;
+      const ac = aircraft.find((a) => a.id === id);
+      const tr = ac ? undefined : transit.hsrTrains.find((t) => t.id === id);
+      const mt = ac || tr ? undefined : transit.metroTrains.find((m) => m.id === id);
+      const bs = ac || tr || mt ? undefined : transit.hubBuses.find((b) => b.id === id);
+      const target = ac ?? tr ?? mt ?? bs;
+      if (target) {
+        this.camera.targetX = target.x;
+        this.camera.targetY = target.y;
       } else {
         this.camera.followEntityId = null;
       }
@@ -234,7 +345,7 @@ export class HongqiaoRenderer {
 
     // 2. Underground Metro & Airport Link X-Ray
     if (opts.showMetro) {
-      this.drawMetroLayer(ctx, transit, palette);
+      this.drawMetroLayer(ctx, transit, palette, opts.selectedEntityId);
     }
 
     // 3. Aprons & Taxiways
@@ -243,19 +354,22 @@ export class HongqiaoRenderer {
     // 4. Runways & approach lighting
     this.drawRunways(ctx, palette, opts.runwayFlow, timeSec);
 
-    // 5. Highways, cars & T2 taxi queue
-    this.drawHighwaysAndTraffic(ctx, transit, palette);
+    // 5. Highways, road traffic, T2 taxi queue & Hub Buses
+    this.drawHighwaysAndTraffic(ctx, transit, palette, opts.selectedEntityId);
 
-    // 6. Rail tracks & Fuxing HSR trains
+    // 6. Real OSM Rail Network & 8/16-car HSR trains
     this.drawRailAndTrains(ctx, transit, palette, opts.selectedEntityId);
 
-    // 7. Terminal & Station buildings with 2.5D shadows
-    this.drawBuildings(ctx, palette, timeSec);
+    // 7. Solid OSM Buildings (terminals, waiting hall, GTC, bus station, hangars, FBO, towers)
+    this.drawSolidBuildings(ctx, palette, timeSec);
 
-    // 8. Jetbridges, ground service vehicles & particles
+    // 8. Translucent Platform Canopies (rendered AFTER trains so 16 tracks & CR400 sets shine underneath)
+    this.drawPlatformCanopies(ctx, palette);
+
+    // 9. Jetbridges, ground service vehicles & particles
     this.drawJetbridgesAndParticles(ctx, aircraft, particles, transit, palette);
 
-    // 9. Ground Aircraft (below airborne) + pushback tugs
+    // 10. Ground Aircraft (below airborne) + pushback tugs
     const groundPlanes = aircraft.filter((a) => a.phase !== 'APPROACH' && a.phase !== 'CLIMB_OUT');
     const airPlanes = aircraft.filter((a) => a.phase === 'APPROACH' || a.phase === 'CLIMB_OUT');
 
@@ -271,10 +385,10 @@ export class HongqiaoRenderer {
       );
     }
 
-    // 10. Easter Egg spotter flashes & beacons
+    // 11. Easter Egg spotter flashes & beacons
     this.drawEasterEggDetails(ctx, aircraft, opts.discoveredEggs, timeSec);
 
-    // 11. Airborne Aircraft (above terminals)
+    // 12. Airborne Aircraft (above terminals)
     for (const ac of airPlanes) {
       drawAircraft(
         ctx,
@@ -286,19 +400,19 @@ export class HongqiaoRenderer {
       );
     }
 
-    // 12. Drifting clouds / mist in world space
+    // 13. Drifting clouds / mist in world space
     if (opts.showWeatherFx) {
       this.drawWorldWeather(ctx, dtSec, opts.metar, palette);
     }
 
     ctx.restore(); // exit world transform
 
-    // 13. Screen-space floating labels (sharp crisp typography!)
+    // 14. Screen-space floating labels (sharp crisp typography!)
     if (opts.showLabels) {
       this.drawScreenLabels(ctx, aircraft, transit, palette, opts);
     }
 
-    // 14. Screen-space atmospheric tint & rain streaks
+    // 15. Screen-space atmospheric tint & rain streaks
     if (palette.ambientTint !== 'rgba(255, 255, 255, 0)') {
       ctx.fillStyle = palette.ambientTint;
       ctx.fillRect(0, 0, rect.width, rect.height);
@@ -315,17 +429,14 @@ export class HongqiaoRenderer {
   }
 
   private drawLandAndTurf(ctx: CanvasRenderingContext2D, palette: WorldPalette): void {
-    // Airport airfield rectangle
     ctx.fillStyle = palette.turfBg;
     ctx.fillRect(-940, -1900, 1850, 3550);
 
-    // Mowed grass stripes
     ctx.fillStyle = palette.turfStripe;
     for (let y = -1880; y < 1620; y += 120) {
       ctx.fillRect(-940, y, 1850, 56);
     }
 
-    // Hongqiao Hub urban plaza west of T2
     ctx.fillStyle = palette.isDark ? '#141D2D' : '#DCE2E9';
     ctx.fillRect(-2080, -1000, 1080, 1650);
   }
@@ -334,10 +445,10 @@ export class HongqiaoRenderer {
     ctx: CanvasRenderingContext2D,
     transit: HongqiaoTransitSimulator,
     palette: WorldPalette,
+    selectedId: string | null,
   ): void {
     ctx.save();
     for (const line of METRO_LINES) {
-      // Soft X-ray outer glow
       ctx.strokeStyle = line.color;
       ctx.globalAlpha = palette.isDark ? 0.32 : 0.25;
       ctx.lineWidth = line.isAirportLink ? 24 : 18;
@@ -347,7 +458,6 @@ export class HongqiaoRenderer {
       line.path.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.stroke();
 
-      // Dashed underground alignment core
       ctx.globalAlpha = 0.85;
       ctx.lineWidth = 4;
       ctx.setLineDash([14, 10]);
@@ -356,7 +466,6 @@ export class HongqiaoRenderer {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Station rings
       for (const st of line.stations) {
         ctx.fillStyle = '#FFFFFF';
         ctx.strokeStyle = line.color;
@@ -368,24 +477,33 @@ export class HongqiaoRenderer {
       }
     }
 
-    // Moving metro trains
+    // Moving metro trains (scale(1,-1) BEFORE rotate!)
     for (const m of transit.metroTrains) {
       ctx.save();
       ctx.translate(m.x, m.y);
       ctx.scale(1, -1);
       ctx.rotate((m.heading * Math.PI) / 180);
+
+      if (m.id === selectedId) {
+        ctx.strokeStyle = '#FACC15';
+        ctx.lineWidth = Math.max(1.8, 2.4 / this.camera.zoom);
+        ctx.strokeRect(-8, -28, 16, 56);
+      }
+
       ctx.fillStyle = m.color;
       ctx.strokeStyle = '#FFFFFF';
       ctx.lineWidth = 1.5;
       ctx.fillRect(-5, -24, 10, 48);
       ctx.strokeRect(-5, -24, 10, 48);
+
+      ctx.fillStyle = '#FEF08A';
+      ctx.fillRect(-3.5, -23.5, 7, 2.4);
       ctx.restore();
     }
     ctx.restore();
   }
 
   private drawApronsAndTaxiways(ctx: CanvasRenderingContext2D, palette: WorldPalette): void {
-    // Apron slabs
     for (const apron of APRONS) {
       ctx.fillStyle = palette.apronBg;
       ctx.beginPath();
@@ -394,7 +512,6 @@ export class HongqiaoRenderer {
       ctx.fill();
     }
 
-    // Taxiway asphalt widths
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = palette.taxiwayBg;
@@ -407,7 +524,6 @@ export class HongqiaoRenderer {
     }
     ctx.stroke();
 
-    // Runway link stubs
     ctx.lineWidth = 24;
     ctx.beginPath();
     for (const seg of TAXI_SEGMENTS) {
@@ -417,7 +533,6 @@ export class HongqiaoRenderer {
     }
     ctx.stroke();
 
-    // Yellow taxi centerlines
     ctx.strokeStyle = palette.taxiLine;
     ctx.lineWidth = 1.6;
     ctx.beginPath();
@@ -427,7 +542,6 @@ export class HongqiaoRenderer {
     }
     ctx.stroke();
 
-    // Gate parking stand T-marks
     ctx.strokeStyle = palette.isDark ? '#F59E0B' : '#FEF08A';
     ctx.lineWidth = 1.8;
     for (const g of GATES) {
@@ -459,16 +573,13 @@ export class HongqiaoRenderer {
       ctx.translate(midX, midY);
       ctx.rotate(angle);
 
-      // Runway pavement
       ctx.fillStyle = rwy.surface === 'asphalt' ? palette.runwayAsphalt : palette.runwayConcrete;
       ctx.fillRect(-rwy.width / 2, -len / 2, rwy.width, len);
 
-      // Edge lines
       ctx.strokeStyle = palette.runwayMarking;
       ctx.lineWidth = 1.4;
       ctx.strokeRect(-rwy.width / 2 + 2, -len / 2 + 4, rwy.width - 4, len - 8);
 
-      // Centerline dashes
       ctx.strokeStyle = palette.runwayMarking;
       ctx.lineWidth = 2.2;
       ctx.setLineDash([34, 24]);
@@ -478,7 +589,6 @@ export class HongqiaoRenderer {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Piano-key thresholds (North & South)
       ctx.fillStyle = palette.runwayMarking;
       const stripes = 8;
       const stripeW = (rwy.width - 10) / (stripes * 1.8);
@@ -490,7 +600,6 @@ export class HongqiaoRenderer {
         }
       }
 
-      // Displaced threshold arrows (300m on 18R/36L)
       if (rwy.displacedNorth > 150) {
         ctx.fillStyle = 'rgba(255,255,255,0.6)';
         for (const offset of [-len / 2 + 95, -len / 2 + 185, len / 2 - 95, len / 2 - 185]) {
@@ -498,7 +607,6 @@ export class HongqiaoRenderer {
         }
       }
 
-      // Night runway edge lights & PAPI
       if (palette.isDark) {
         ctx.fillStyle = '#FEF08A';
         for (let y = -len / 2 + 40; y <= len / 2 - 40; y += 65) {
@@ -506,9 +614,8 @@ export class HongqiaoRenderer {
           ctx.fillRect(rwy.width / 2 - 1, y, 2.5, 2.5);
         }
 
-        // Approach rabbit strobe on active landing runway (18L/36R)
         if (rwy.id === '18L/36R') {
-          const approachSide = flow === 'NORTH_36' ? -1 : 1; // -1 is South in flipped Y
+          const approachSide = flow === 'NORTH_36' ? -1 : 1;
           const rabbitStep = Math.floor(timeSec * 12) % 10;
           for (let k = 0; k < 10; k++) {
             const ly = approachSide * (len / 2 + 40 + (9 - k) * 45);
@@ -520,9 +627,8 @@ export class HongqiaoRenderer {
         }
       }
 
-      // Runway numbers painted on asphalt
       ctx.save();
-      ctx.scale(1, -1); // flip back for text readability
+      ctx.scale(1, -1);
       ctx.fillStyle = palette.runwayMarking;
       ctx.font = 'bold 20px monospace';
       ctx.textAlign = 'center';
@@ -538,6 +644,7 @@ export class HongqiaoRenderer {
     ctx: CanvasRenderingContext2D,
     transit: HongqiaoTransitSimulator,
     palette: WorldPalette,
+    selectedId: string | null,
   ): void {
     ctx.save();
     ctx.lineCap = 'round';
@@ -583,6 +690,97 @@ export class HongqiaoRenderer {
       ctx.restore();
     }
 
+    // Bus Hub Terminal Pads (东交通中心 / 西交通中心 / T1公交站)
+    for (const hub of BUS_HUBS) {
+      ctx.save();
+      ctx.translate(hub.pos.x, hub.pos.y);
+      ctx.fillStyle = palette.isDark ? 'rgba(15, 23, 42, 0.85)' : 'rgba(241, 245, 249, 0.9)';
+      ctx.strokeStyle = hub.color;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.roundRect(-26, -15, 52, 30, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = palette.isDark ? 'rgba(255, 255, 255, 0.2)' : 'rgba(15, 23, 42, 0.16)';
+      ctx.lineWidth = 1.2;
+      for (let bx = -14; bx <= 14; bx += 14) {
+        ctx.beginPath();
+        ctx.moveTo(bx, -10);
+        ctx.lineTo(bx, 10);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Hub Buses (scale(1,-1) BEFORE rotate!)
+    for (const bus of transit.hubBuses) {
+      ctx.save();
+      ctx.translate(bus.x, bus.y);
+      ctx.scale(1, -1);
+      ctx.rotate((bus.heading * Math.PI) / 180);
+
+      const isSelected = bus.id === selectedId;
+      const halfW = 4.2;
+      const halfL = bus.isAirportExpress ? 12 : 10;
+
+      if (isSelected) {
+        ctx.strokeStyle = '#38BDF8';
+        ctx.lineWidth = Math.max(1.5, 2.2 / this.camera.zoom);
+        ctx.strokeRect(-halfW - 3.5, -halfL - 3.5, (halfW + 3.5) * 2, (halfL + 3.5) * 2);
+      }
+
+      // Drop shadow
+      ctx.fillStyle = palette.isDark ? 'rgba(0, 0, 0, 0.45)' : 'rgba(15, 23, 42, 0.22)';
+      ctx.fillRect(-halfW + 1.5, -halfL + 1.5, halfW * 2, halfL * 2);
+
+      // Coach body
+      ctx.fillStyle = bus.isNight ? '#1E293B' : '#F8FAFC';
+      ctx.strokeStyle = bus.color;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(-halfW, -halfL, halfW * 2, halfL * 2, 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Route stripe
+      ctx.fillStyle = bus.color;
+      ctx.fillRect(-halfW + 0.8, -halfL + 3.4, halfW * 2 - 1.6, halfL * 1.45);
+
+      // Windshield (-Y is front)
+      ctx.fillStyle = '#0F172A';
+      ctx.fillRect(-halfW + 1.0, -halfL + 0.8, halfW * 2 - 2.0, 2.4);
+
+      // Roof AC pods
+      ctx.fillStyle = bus.isNight ? '#475569' : '#CBD5E1';
+      ctx.fillRect(-2.1, -3.5, 4.2, 3.6);
+      ctx.fillRect(-2.1, 2.4, 4.2, 3.6);
+
+      // Headlights & beam
+      if (palette.isDark || bus.isNight) {
+        const beam = ctx.createLinearGradient(0, -halfL, 0, -halfL - 24);
+        beam.addColorStop(0, 'rgba(254, 240, 138, 0.5)');
+        beam.addColorStop(1, 'rgba(254, 240, 138, 0)');
+        ctx.fillStyle = beam;
+        ctx.beginPath();
+        ctx.moveTo(-halfW + 0.8, -halfL);
+        ctx.lineTo(-halfW - 4, -halfL - 24);
+        ctx.lineTo(halfW + 4, -halfL - 24);
+        ctx.lineTo(halfW - 0.8, -halfL);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.fillStyle = '#FEF08A';
+      ctx.fillRect(-halfW + 0.8, -halfL - 0.8, 1.8, 1.2);
+      ctx.fillRect(halfW - 2.6, -halfL - 0.8, 1.8, 1.2);
+
+      ctx.fillStyle = '#EF4444';
+      ctx.fillRect(-halfW + 0.8, halfL - 0.4, 1.8, 1.1);
+      ctx.fillRect(halfW - 2.6, halfL - 0.4, 1.8, 1.1);
+
+      ctx.restore();
+    }
+
     // T2 Taxi queue bay
     ctx.fillStyle = palette.isDark ? '#1E293B' : '#CBD5E1';
     ctx.fillRect(-1125, -730, 62, 180);
@@ -616,20 +814,68 @@ export class HongqiaoRenderer {
     palette: WorldPalette,
     selectedId: string | null,
   ): void {
-    // Rail corridor bed
-    ctx.fillStyle = palette.railBed;
-    ctx.fillRect(-1935, -780, 465, 1120);
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
 
-    // 12 Rail tracks
-    ctx.strokeStyle = palette.isDark ? '#475569' : '#64748B';
-    ctx.lineWidth = 2.6;
+    // 1. Real OSM Rail Corridor Ballast Bed
+    ctx.strokeStyle = palette.railBed;
+    for (const rail of OSM_RAIL_LINES) {
+      if (rail.kind === 'hsr_yard') continue;
+      ctx.lineWidth = rail.kind === 'hsr_main' ? 10 : 8;
+      ctx.beginPath();
+      rail.points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      ctx.stroke();
+    }
+
+    // 2. Station Platform Strips along RAIL_TRACKS
+    ctx.strokeStyle = palette.isDark ? 'rgba(71, 85, 105, 0.35)' : 'rgba(148, 163, 184, 0.38)';
+    ctx.lineWidth = 6;
     for (const track of RAIL_TRACKS) {
       ctx.beginPath();
       track.points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.stroke();
     }
 
-    // Articulated 8-car Fuxing HSR trains
+    // 3. Real OSM Rail Steel Tracks (yard -> platform -> main)
+    const yardRails = OSM_RAIL_LINES.filter((r) => r.kind === 'hsr_yard');
+    const platformRails = OSM_RAIL_LINES.filter((r) => r.kind === 'hsr_platform');
+    const mainRails = OSM_RAIL_LINES.filter((r) => r.kind === 'hsr_main');
+
+    ctx.strokeStyle = palette.isDark ? '#475569' : '#64748B';
+    ctx.lineWidth = 1.0;
+    for (const r of yardRails) {
+      ctx.beginPath();
+      r.points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      ctx.stroke();
+    }
+
+    ctx.strokeStyle = palette.isDark ? '#64748B' : '#475569';
+    ctx.lineWidth = 1.6;
+    for (const r of platformRails) {
+      ctx.beginPath();
+      r.points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      ctx.stroke();
+    }
+
+    ctx.strokeStyle = palette.isDark ? '#94A3B8' : '#334155';
+    ctx.lineWidth = 2.4;
+    for (const r of mainRails) {
+      ctx.beginPath();
+      r.points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      ctx.stroke();
+    }
+
+    // Track center rail sheen on main lines
+    ctx.strokeStyle = palette.isDark ? 'rgba(226, 232, 240, 0.35)' : 'rgba(255, 255, 255, 0.45)';
+    ctx.lineWidth = 0.7;
+    for (const r of mainRails) {
+      ctx.beginPath();
+      r.points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      ctx.stroke();
+    }
+
+    // 4. Articulated 8-car & 16-car HSR Trains (scale(1,-1) BEFORE rotate!)
     for (const train of transit.hsrTrains) {
       ctx.save();
       ctx.translate(train.x, train.y);
@@ -637,151 +883,274 @@ export class HongqiaoRenderer {
       ctx.rotate((train.heading * Math.PI) / 180);
 
       const isSelected = train.id === selectedId;
-      const carCount = 8;
-      const carLen = 22;
-      const gap = 2.5;
-      const totalLen = carCount * (carLen + gap);
+      const carCount = train.carCount === 16 ? 16 : 8;
+      const carLen = 21;
+      const gap = 2.2;
+      const totalLen = carCount * (carLen + gap) - gap;
       const startY = -totalLen / 2;
+      const endY = startY + totalLen;
+      const livery = resolveHsrLivery(train.emuModel, train.model);
 
       if (isSelected) {
         ctx.strokeStyle = '#F59E0B';
-        ctx.lineWidth = 2.5;
-        ctx.strokeRect(-11, startY - 6, 22, totalLen + 12);
+        ctx.lineWidth = Math.max(2, 2.5 / this.camera.zoom);
+        ctx.strokeRect(-11, startY - 8, 22, totalLen + 16);
       }
 
-      const stripeColor = train.model === 'CR400AF' ? '#DC2626' : '#D97706';
+      // Coupler gangways along the consist
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(-3.6, startY + 2, 7.2, totalLen - 4);
+
       for (let c = 0; c < carCount; c++) {
         const cy = startY + c * (carLen + gap);
-        ctx.fillStyle = '#F8FAFC';
-        ctx.strokeStyle = 'rgba(15, 23, 42, 0.35)';
+        ctx.fillStyle = livery.body;
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.38)';
         ctx.lineWidth = 0.7;
-        ctx.fillRect(-5.5, cy, 11, carLen);
-        ctx.strokeRect(-5.5, cy, 11, carLen);
+        ctx.fillRect(-5.4, cy, 10.8, carLen);
+        ctx.strokeRect(-5.4, cy, 10.8, carLen);
 
-        // Iconic Fuxing crimson / golden stripe
-        ctx.fillStyle = stripeColor;
-        ctx.fillRect(-1.4, cy + 1, 2.8, carLen - 2);
+        // Iconic Fuxing / CRH livery stripe
+        ctx.fillStyle = livery.stripe;
+        ctx.fillRect(-1.4, cy + 0.8, 2.8, carLen - 1.6);
+
+        // Coupled center nose divider for 16-car heavy sets
+        if (carCount === 16 && c === 7) {
+          ctx.fillStyle = livery.nose;
+          ctx.fillRect(-4.6, cy + carLen - 0.5, 9.2, gap + 1.0);
+        }
       }
 
-      // Nose cone & lights
-      ctx.fillStyle = stripeColor;
+      // Front aerodynamic nose cone (-Y is forward) & rear tail nose (+Y)
+      ctx.fillStyle = livery.nose;
       ctx.beginPath();
       ctx.arc(0, startY, 5.2, Math.PI, 0);
       ctx.fill();
 
-      if (palette.isDark && train.status !== 'BOARDING') {
-        const headGrad = ctx.createLinearGradient(0, startY, 0, startY - 70);
-        headGrad.addColorStop(0, 'rgba(254, 249, 195, 0.48)');
+      ctx.fillStyle = livery.stripe;
+      ctx.beginPath();
+      ctx.arc(0, endY, 5.0, 0, Math.PI);
+      ctx.fill();
+
+      // Windshield on front cab
+      ctx.fillStyle = '#0F172A';
+      ctx.fillRect(-3.2, startY - 1.8, 6.4, 2.6);
+
+      // Tail marker lamps
+      ctx.fillStyle = '#EF4444';
+      ctx.fillRect(-3.5, endY + 1.5, 1.8, 1.5);
+      ctx.fillRect(1.7, endY + 1.5, 1.8, 1.5);
+
+      // Headlight cone when moving / arriving / departing
+      if (train.status !== 'BOARDING') {
+        const beamLen = palette.isDark ? 78 : 38;
+        const headAlpha = palette.isDark ? 0.52 : 0.25;
+        const headGrad = ctx.createLinearGradient(0, startY, 0, startY - beamLen);
+        headGrad.addColorStop(0, `rgba(254, 249, 195, ${headAlpha})`);
         headGrad.addColorStop(1, 'rgba(254, 249, 195, 0)');
         ctx.fillStyle = headGrad;
         ctx.beginPath();
-        ctx.moveTo(-4, startY);
-        ctx.lineTo(-18, startY - 70);
-        ctx.lineTo(18, startY - 70);
-        ctx.lineTo(4, startY);
+        ctx.moveTo(-3.8, startY - 2);
+        ctx.lineTo(-18, startY - beamLen);
+        ctx.lineTo(18, startY - beamLen);
+        ctx.lineTo(3.8, startY - 2);
         ctx.closePath();
         ctx.fill();
       }
 
       ctx.restore();
     }
+    ctx.restore();
   }
 
-  private drawBuildings(
+  private drawSolidBuildings(
     ctx: CanvasRenderingContext2D,
     palette: WorldPalette,
     timeSec: number,
   ): void {
-    for (const b of BUILDINGS) {
-      const sh = 14 * b.heightFactor;
+    const solidBuildings = OSM_BUILDINGS.filter((b) => b.kind !== 'canopy');
+    for (const b of solidBuildings) {
+      if (b.rings.length === 0) continue;
 
-      // Drop shadow (SE)
+      const sh =
+        b.kind === 'tower'
+          ? 18
+          : b.kind === 'station'
+            ? 15
+            : b.kind === 'terminal'
+              ? 13
+              : b.kind === 'hangar'
+                ? 11
+                : 9;
+
+      // Directional SE Drop Shadow (with evenodd holes support)
       ctx.fillStyle = palette.buildingShadow;
-      ctx.beginPath();
-      b.points.forEach((p, idx) =>
-        idx === 0 ? ctx.moveTo(p.x + sh, p.y - sh) : ctx.lineTo(p.x + sh, p.y - sh),
-      );
-      ctx.closePath();
-      ctx.fill();
+      tracePolygonRings(ctx, b.rings, b.holes, sh, -sh);
+      ctx.fill('evenodd');
 
-      // Main roof polygon
+      // Architectural roof fill
+      let fill = palette.terminalRoof;
+      let alpha = 1;
       if (b.kind === 'station') {
-        ctx.fillStyle = palette.stationRoof;
-        ctx.globalAlpha = 0.84; // semi-translucent so platforms subtly peek through
+        fill = palette.stationRoof;
+        alpha = 0.88;
       } else if (b.kind === 'hub') {
-        ctx.fillStyle = palette.hubRoof;
-      } else if (b.kind === 'service') {
-        ctx.fillStyle = palette.isDark ? '#2B3B52' : '#DDE5EF';
+        fill = palette.hubRoof;
+      } else if (b.kind === 'bus_station') {
+        fill = palette.isDark ? '#273549' : '#DCE5F0';
+      } else if (b.kind === 'hangar') {
+        fill = palette.isDark ? '#2B3B52' : '#D5DEE9';
+      } else if (b.kind === 'fbo') {
+        fill = palette.isDark ? '#323E54' : '#EDE6DC';
       } else if (b.kind === 'tower') {
-        ctx.fillStyle = palette.isDark ? '#334155' : '#FFFFFF';
-      } else {
-        ctx.fillStyle = palette.terminalRoof;
+        fill = palette.isDark ? '#334155' : '#FFFFFF';
       }
 
-      ctx.strokeStyle = palette.isDark ? 'rgba(148, 163, 184, 0.35)' : 'rgba(15, 23, 42, 0.2)';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      b.points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-      ctx.closePath();
-      ctx.fill();
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = fill;
+      tracePolygonRings(ctx, b.rings, b.holes);
+      ctx.fill('evenodd');
       ctx.globalAlpha = 1;
+
+      // Clipped structural skylight / truss ribbing inside footprint
+      const bounds = getPolygonBounds(b.rings);
+      const spanX = bounds.maxX - bounds.minX;
+      const spanY = bounds.maxY - bounds.minY;
+
+      if (
+        b.kind === 'terminal' ||
+        b.kind === 'station' ||
+        b.kind === 'hub' ||
+        b.kind === 'bus_station' ||
+        b.kind === 'hangar'
+      ) {
+        ctx.save();
+        tracePolygonRings(ctx, b.rings, b.holes);
+        ctx.clip('evenodd');
+
+        if (b.kind === 'hub') {
+          ctx.fillStyle = palette.isDark
+            ? 'rgba(56, 189, 248, 0.14)'
+            : 'rgba(186, 230, 253, 0.42)';
+          ctx.fillRect(bounds.minX, bounds.minY, spanX, spanY);
+        }
+
+        ctx.strokeStyle =
+          b.kind === 'station' ? palette.stationRib : palette.terminalRib;
+        ctx.lineWidth = b.kind === 'station' ? 2.2 : 1.6;
+        const step = b.kind === 'hangar' ? 18 : 34;
+        ctx.beginPath();
+        if (spanX > spanY) {
+          for (let x = bounds.minX + step; x < bounds.maxX; x += step) {
+            ctx.moveTo(x, bounds.minY);
+            ctx.lineTo(x, bounds.maxY);
+          }
+        } else {
+          for (let y = bounds.minY + step; y < bounds.maxY; y += step) {
+            ctx.moveTo(bounds.minX, y);
+            ctx.lineTo(bounds.maxX, y);
+          }
+        }
+        ctx.stroke();
+
+        // Terminal glass skylight band
+        if (b.kind === 'terminal' && b.areaM2 > 40000) {
+          ctx.fillStyle = palette.isDark
+            ? 'rgba(56, 189, 248, 0.11)'
+            : 'rgba(186, 230, 253, 0.35)';
+          ctx.fillRect(bounds.cx - spanX * 0.25, bounds.cy - spanY * 0.32, spanX * 0.5, spanY * 0.64);
+        }
+        ctx.restore();
+      }
+
+      // Crisp architectural outline
+      ctx.strokeStyle =
+        b.kind === 'fbo'
+          ? 'rgba(217, 119, 6, 0.55)'
+          : palette.isDark
+            ? 'rgba(148, 163, 184, 0.4)'
+            : 'rgba(15, 23, 42, 0.22)';
+      ctx.lineWidth = b.kind === 'fbo' ? 1.8 : 1.5;
+      tracePolygonRings(ctx, b.rings, b.holes);
       ctx.stroke();
 
-      // Architectural roof ribbing
-      if (b.kind === 'station') {
-        ctx.strokeStyle = palette.stationRib;
-        ctx.lineWidth = 2.4;
-        for (let y = -650; y <= 210; y += 34) {
-          ctx.beginPath();
-          ctx.moveTo(-1935, y);
-          ctx.lineTo(-1445, y);
-          ctx.stroke();
-        }
-      } else if (b.id === 't2-main') {
-        ctx.strokeStyle = palette.terminalRib;
-        ctx.lineWidth = 2;
-        for (let y = -720; y <= 280; y += 45) {
-          ctx.beginPath();
-          ctx.moveTo(-1015, y);
-          ctx.lineTo(-840, y);
-          ctx.stroke();
-        }
-      } else if (b.kind === 'tower') {
-        const cx = (b.points[0].x + b.points[2].x) / 2;
-        const cy = (b.points[0].y + b.points[2].y) / 2;
+      // Tower spire & radar sweep
+      if (b.kind === 'tower') {
         ctx.fillStyle = palette.isDark ? '#38BDF8' : '#0EA5E9';
         ctx.beginPath();
-        ctx.arc(cx, cy, 12, 0, Math.PI * 2);
+        ctx.arc(bounds.cx, bounds.cy, 11, 0, Math.PI * 2);
         ctx.fill();
-        // Rotating radar bar
+
+        ctx.strokeStyle = palette.isDark ? 'rgba(56, 189, 248, 0.55)' : 'rgba(14, 165, 233, 0.45)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(bounds.cx, bounds.cy, 16, 0, Math.PI * 2);
+        ctx.stroke();
+
         const ang = timeSec * 1.9;
         ctx.strokeStyle = '#FACC15';
         ctx.lineWidth = 2.2;
         ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo(cx + Math.cos(ang) * 16, cy + Math.sin(ang) * 16);
+        ctx.moveTo(bounds.cx, bounds.cy);
+        ctx.lineTo(bounds.cx + Math.cos(ang) * 16, bounds.cy + Math.sin(ang) * 16);
         ctx.stroke();
-      } else if (b.kind === 'hub') {
-        // GTC glass skylight panels
-        ctx.fillStyle = palette.isDark ? 'rgba(56, 189, 248, 0.16)' : 'rgba(186, 230, 253, 0.55)';
-        ctx.strokeStyle = palette.terminalRib;
-        ctx.lineWidth = 1.2;
-        for (const sk of GTC_SKYLIGHTS) {
-          ctx.fillRect(sk.x, sk.y, sk.w, sk.h);
-          ctx.strokeRect(sk.x, sk.y, sk.w, sk.h);
+      }
+
+      ctx.restore();
+    }
+  }
+
+  private drawPlatformCanopies(ctx: CanvasRenderingContext2D, palette: WorldPalette): void {
+    const canopies = OSM_BUILDINGS.filter((b) => b.kind === 'canopy');
+    for (const b of canopies) {
+      if (b.rings.length === 0) continue;
+
+      ctx.save();
+      // Semi-transparent glass canopy (~0.40 opacity) so 16 tracks & CR400 trains shine through
+      ctx.fillStyle = palette.isDark
+        ? 'rgba(56, 189, 248, 0.16)'
+        : 'rgba(226, 232, 240, 0.42)';
+      tracePolygonRings(ctx, b.rings, b.holes);
+      ctx.fill('evenodd');
+
+      // Clipped steel arched roof ribs
+      const bounds = getPolygonBounds(b.rings);
+      const spanX = bounds.maxX - bounds.minX;
+      const spanY = bounds.maxY - bounds.minY;
+
+      ctx.save();
+      tracePolygonRings(ctx, b.rings, b.holes);
+      ctx.clip('evenodd');
+
+      ctx.strokeStyle = palette.isDark
+        ? 'rgba(148, 163, 184, 0.28)'
+        : 'rgba(100, 116, 139, 0.34)';
+      ctx.lineWidth = 1.4;
+      const step = b.areaM2 > 20000 ? 32 : 24;
+      ctx.beginPath();
+      if (spanX > spanY) {
+        for (let x = bounds.minX + step; x < bounds.maxX; x += step) {
+          ctx.moveTo(x, bounds.minY);
+          ctx.lineTo(x, bounds.maxY);
+        }
+      } else {
+        for (let y = bounds.minY + step; y < bounds.maxY; y += step) {
+          ctx.moveTo(bounds.minX, y);
+          ctx.lineTo(bounds.maxX, y);
         }
       }
-    }
+      ctx.stroke();
+      ctx.restore();
 
-    // Covered pedestrian skybridges linking Hongqiao Railway Station <-> GTC <-> T2
-    ctx.strokeStyle = palette.isDark ? '#475569' : '#CBD5E1';
-    ctx.lineWidth = 14;
-    ctx.beginPath();
-    for (const sb of SKYBRIDGES) {
-      ctx.moveTo(sb.from.x, sb.from.y);
-      ctx.lineTo(sb.to.x, sb.to.y);
+      ctx.strokeStyle = palette.isDark
+        ? 'rgba(125, 211, 252, 0.34)'
+        : 'rgba(71, 85, 105, 0.34)';
+      ctx.lineWidth = 1.0;
+      tracePolygonRings(ctx, b.rings, b.holes);
+      ctx.stroke();
+
+      ctx.restore();
     }
-    ctx.stroke();
   }
 
   private drawJetbridgesAndParticles(
@@ -791,7 +1160,6 @@ export class HongqiaoRenderer {
     transit: HongqiaoTransitSimulator,
     palette: WorldPalette,
   ): void {
-    // Animated extending/retracting jetbridges & parked ground equipment
     for (const ac of aircraft) {
       if (ac.phase !== 'PARKED' || !ac.hasJetbridge || ac.jetbridgeExtend <= 0.02) continue;
       const isT2 = ac.terminal === 'T2';
@@ -809,7 +1177,6 @@ export class HongqiaoRenderer {
       ctx.lineTo(tipX, tipY);
       ctx.stroke();
 
-      // Rotunda & cab head
       ctx.fillStyle = palette.isDark ? '#CBD5E1' : '#334155';
       ctx.beginPath();
       ctx.arc(wallX, wallY, 3.8, 0, Math.PI * 2);
@@ -817,7 +1184,6 @@ export class HongqiaoRenderer {
       ctx.fill();
     }
 
-    // Moving apron ground service vehicles (shuttle buses, fuel tankers, baggage tractors)
     for (const gv of transit.groundVehicles) {
       ctx.save();
       ctx.translate(gv.x, gv.y);
@@ -825,19 +1191,16 @@ export class HongqiaoRenderer {
       ctx.rotate((gv.heading * Math.PI) / 180);
 
       if (gv.kind === 'bus') {
-        // Apron shuttle bus (blue/white)
         ctx.fillStyle = '#0284C7';
         ctx.fillRect(-3.4, -8, 6.8, 16);
         ctx.fillStyle = '#E0F2FE';
         ctx.fillRect(-2.6, -6, 5.2, 4);
       } else if (gv.kind === 'fuel') {
-        // Fuel tanker (red cab + silver tank)
         ctx.fillStyle = '#DC2626';
         ctx.fillRect(-2.6, -7, 5.2, 4.5);
         ctx.fillStyle = '#E2E8F0';
         ctx.fillRect(-2.8, -2, 5.6, 9);
       } else {
-        // Yellow baggage tractor + 2 towed carts
         ctx.fillStyle = '#FACC15';
         ctx.fillRect(-2.2, -5, 4.4, 5.5);
         ctx.fillStyle = '#94A3B8';
@@ -847,7 +1210,6 @@ export class HongqiaoRenderer {
       ctx.restore();
     }
 
-    // Touchdown tire smoke puffs
     for (const p of particles) {
       ctx.fillStyle = `rgba(241, 245, 249, ${p.alpha.toFixed(2)})`;
       ctx.beginPath();
@@ -862,7 +1224,6 @@ export class HongqiaoRenderer {
     discovered: Set<string>,
     timeSec: number,
   ): void {
-    // Spotters near 36R threshold with camera flashes when an aircraft is low nearby
     const spotterEgg = EASTER_EGGS[0];
     const planeLowNearSpotters = aircraft.some(
       (a) =>
@@ -888,7 +1249,6 @@ export class HongqiaoRenderer {
       }
     }
 
-    // Subtle collectible rings on Easter Egg landmarks
     for (const egg of EASTER_EGGS) {
       const isFound = discovered.has(egg.id);
       ctx.strokeStyle = isFound ? 'rgba(34, 197, 94, 0.55)' : 'rgba(245, 158, 11, 0.65)';
@@ -913,7 +1273,8 @@ export class HongqiaoRenderer {
     const vx = Math.sin(windRad) * speed;
     const vy = Math.cos(windRad) * speed;
 
-    const cloudScale = cond === 'MIST' ? 1.8 : cond === 'CLOUDY' || cond === 'RAIN' || cond === 'STORM' ? 1.35 : 0.75;
+    const cloudScale =
+      cond === 'MIST' ? 1.8 : cond === 'CLOUDY' || cond === 'RAIN' || cond === 'STORM' ? 1.35 : 0.75;
     for (const c of this.clouds) {
       c.x += vx * dtSec;
       c.y += vy * dtSec;
@@ -973,8 +1334,6 @@ export class HongqiaoRenderer {
     ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
     ctx.textBaseline = 'middle';
 
-    // Cheap 1-pass label collision rejection: keep labels readable on busy aprons
-    // by dropping a tag when its pill would overlap one already drawn.
     const placed: { x: number; y: number; w: number; h: number }[] = [];
     const tryPill = (
       cx: number,
@@ -987,7 +1346,12 @@ export class HongqiaoRenderer {
       const w = ctx.measureText(text).width + 14;
       const rect = { x: cx - w / 2, y: cy - 9, w, h: 18 };
       for (const p of placed) {
-        if (rect.x < p.x + p.w + 2 && p.x < rect.x + rect.w + 2 && rect.y < p.y + p.h + 2 && p.y < rect.y + rect.h + 2) {
+        if (
+          rect.x < p.x + p.w + 2 &&
+          p.x < rect.x + rect.w + 2 &&
+          rect.y < p.y + p.h + 2 &&
+          p.y < rect.y + rect.h + 2
+        ) {
           return false;
         }
       }
@@ -996,9 +1360,7 @@ export class HongqiaoRenderer {
       return true;
     };
 
-    // Aircraft tags first (selected/special liveries win collisions), then HSR,
-    // then landmark labels are drawn last so they never squeeze out live entities.
-    // Aircraft tags (always show special liveries, selected, and active moving planes when zoomed reasonably)
+    // 1. Aircraft tags (selected & special liveries win collisions)
     const tagPriority = (ac: AircraftState): number =>
       ac.id === opts.selectedEntityId ? 0 : ac.isC919Special || ac.specialLivery ? 1 : 2;
     const tagOrder = [...aircraft].sort((a, b) => tagPriority(a) - tagPriority(b));
@@ -1008,18 +1370,17 @@ export class HongqiaoRenderer {
         continue;
       }
       const sp = this.worldToScreen(ac.x, ac.y);
-      const badgeSuffix =
-        ac.isC919Special
-          ? 'C919'
-          : ac.specialLivery === 'MU_CIIE'
-            ? '进博号'
-            : ac.specialLivery === 'MU_DISNEY'
-              ? '迪士尼'
-              : ac.specialLivery === 'HO_PEONY'
-                ? '牡丹彩绘'
-                : ac.specialLivery === 'BIZJET'
-                  ? 'G650'
-                  : ac.model;
+      const badgeSuffix = ac.isC919Special
+        ? 'C919'
+        : ac.specialLivery === 'MU_CIIE'
+          ? '进博号'
+          : ac.specialLivery === 'MU_DISNEY'
+            ? '迪士尼'
+            : ac.specialLivery === 'HO_PEONY'
+              ? '牡丹彩绘'
+              : ac.specialLivery === 'BIZJET'
+                ? 'G650'
+                : ac.model;
       const tag = isSpecial ? `★ ${ac.flightNumber} ${badgeSuffix}` : `${ac.flightNumber} · ${ac.model}`;
       const bg =
         ac.id === opts.selectedEntityId
@@ -1039,35 +1400,81 @@ export class HongqiaoRenderer {
       tryPill(sp.x, sp.y - 20, tag, bg, palette.pillBorder, fg);
     }
 
-    // HSR train tags when zoomed in or selected
-    if (this.camera.zoom > 0.42) {
+    // 2. HSR train tags
+    if (this.camera.zoom > 0.42 || opts.selectedEntityId) {
       for (const tr of transit.hsrTrains) {
-        if (tr.id !== opts.selectedEntityId && this.camera.zoom < 0.55 && tr.status === 'BOARDING') continue;
+        const isSel = tr.id === opts.selectedEntityId;
+        if (!isSel && (this.camera.zoom <= 0.42 || (this.camera.zoom < 0.55 && tr.status === 'BOARDING'))) {
+          continue;
+        }
         const sp = this.worldToScreen(tr.x, tr.y);
-        const label = `${tr.trainNo} ${tr.speedKmh > 0 ? Math.round(tr.speedKmh) + 'km/h' : tr.platform}`;
+        const carTag = tr.carCount === 16 ? '16编' : '8编';
+        const label = `${tr.trainNo} · ${carTag} ${tr.speedKmh > 0 ? `${Math.round(tr.speedKmh)}km/h` : tr.platform}`;
+        const livery = resolveHsrLivery(tr.emuModel, tr.model);
         tryPill(
           sp.x,
           sp.y - 18,
           label,
-          tr.model === 'CR400AF' ? 'rgba(220, 38, 38, 0.88)' : 'rgba(217, 119, 6, 0.88)',
-          'rgba(255,255,255,0.2)',
+          isSel ? 'rgba(245, 158, 11, 0.94)' : livery.stripe,
+          'rgba(255,255,255,0.22)',
           '#FFFFFF',
         );
       }
     }
 
-    // Landmark labels last: lowest priority for collision rejection
+    // 3. Hub Bus tags
+    for (const bus of transit.hubBuses) {
+      const isSel = bus.id === opts.selectedEntityId;
+      if (!isSel && this.camera.zoom < 0.62) continue;
+      const sp = this.worldToScreen(bus.x, bus.y);
+      const label = `${bus.routeNo} → ${bus.terminus}`;
+      tryPill(
+        sp.x,
+        sp.y - 16,
+        label,
+        isSel ? 'rgba(14, 165, 233, 0.94)' : bus.color,
+        'rgba(255,255,255,0.22)',
+        '#FFFFFF',
+      );
+    }
+
+    // 4. Metro train tags when visible & selected or zoomed in
+    if (opts.showMetro) {
+      for (const m of transit.metroTrains) {
+        const isSel = m.id === opts.selectedEntityId;
+        if (!isSel && this.camera.zoom < 0.68) continue;
+        const sp = this.worldToScreen(m.x, m.y);
+        const label = `${m.lineName} 往${m.terminus}`;
+        tryPill(
+          sp.x,
+          sp.y - 16,
+          label,
+          isSel ? 'rgba(245, 158, 11, 0.94)' : m.color,
+          'rgba(255,255,255,0.25)',
+          '#FFFFFF',
+        );
+      }
+    }
+
+    // 5. Landmark & Bus Hub labels last
     const landmarks = [
-      { label: '上海虹桥站 · 12站台', x: -1690, y: -220 },
+      { label: '上海虹桥站 · 16站台30线', x: -1710, y: -220 },
       { label: '虹桥 T2 航站楼', x: -925, y: -220 },
       { label: '虹桥 T1 航站楼', x: 785, y: -200 },
-      { label: '公务机基地 FBO', x: -900, y: -1310 },
+      { label: '公务机基地 FBO', x: -760, y: -1310 },
       { label: '36L / 18R', x: -275, y: 1310 },
       { label: '36R / 18L', x: 19, y: 1510 },
     ];
     for (const lm of landmarks) {
       const sp = this.worldToScreen(lm.x, lm.y);
       tryPill(sp.x, sp.y, lm.label, palette.pillBg, palette.pillBorder, palette.labelText);
+    }
+
+    if (this.camera.zoom > 0.36) {
+      for (const hub of BUS_HUBS) {
+        const sp = this.worldToScreen(hub.pos.x, hub.pos.y);
+        tryPill(sp.x, sp.y - 18, `🚌 ${hub.shortLabel}`, palette.pillBg, hub.color, palette.labelText);
+      }
     }
 
     ctx.restore();
