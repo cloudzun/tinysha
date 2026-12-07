@@ -19,14 +19,18 @@ import {
   OSM_APRONS,
   OSM_BUILDINGS,
   OSM_RAIL_LINES,
+  OSM_ROAD_LABELS,
+  OSM_ROADS,
   OSM_TAXIWAYS,
   RAIL_TRACKS,
   RUNWAYS,
   TRAFFIC_LIGHTS,
   TRANSFER_CORRIDORS,
   type EasterEggLandmark,
+  type OsmRoadWay,
   type Point2D,
 } from '../world/hongqiaoMap';
+import type { RoadVehicle } from '../sim/transitSim';
 import { drawAircraft, drawPushbackTug } from './liveries';
 import { resolvePalette, type TimeOfDayMode, type WorldPalette } from './theme';
 
@@ -65,6 +69,46 @@ interface RainDrop {
   y: number;
   len: number;
   spd: number;
+}
+
+const ROAD_BUCKETS = (() => {
+  const tunnel: OsmRoadWay[] = [];
+  const gTertiary: OsmRoadWay[] = [];
+  const gSecondary: OsmRoadWay[] = [];
+  const gPrimary: OsmRoadWay[] = [];
+  const ramps: OsmRoadWay[] = [];
+  const trunk: OsmRoadWay[] = [];
+  const motorway: OsmRoadWay[] = [];
+
+  for (const r of OSM_ROADS) {
+    if (r.layer < 0) {
+      tunnel.push(r);
+    } else if (r.layer >= 1 || r.cls === 'motorway') {
+      if (r.cls === 'ramp') ramps.push(r);
+      else if (r.cls === 'motorway') motorway.push(r);
+      else trunk.push(r);
+    } else if (r.cls === 'primary') {
+      gPrimary.push(r);
+    } else if (r.cls === 'secondary') {
+      gSecondary.push(r);
+    } else {
+      gTertiary.push(r);
+    }
+  }
+  return { tunnel, gTertiary, gSecondary, gPrimary, ramps, trunk, motorway };
+})();
+
+function strokeRoadBatch(ctx: CanvasRenderingContext2D, list: OsmRoadWay[]): void {
+  if (list.length === 0) return;
+  ctx.beginPath();
+  for (const r of list) {
+    for (let i = 0; i < r.points.length; i++) {
+      const p = r.points[i];
+      if (i === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    }
+  }
+  ctx.stroke();
 }
 
 function tracePolygonRings(
@@ -1032,6 +1076,28 @@ export class HongqiaoRenderer {
     }
   }
 
+  private drawRoadCar(
+    ctx: CanvasRenderingContext2D,
+    car: RoadVehicle,
+    isDark: boolean,
+  ): void {
+    ctx.save();
+    ctx.translate(car.x, car.y);
+    ctx.scale(1, -1);
+    ctx.rotate((car.heading * Math.PI) / 180);
+    ctx.fillStyle = car.color;
+    ctx.fillRect(-3.0, -5.2, 6.0, 10.4);
+    if (isDark) {
+      ctx.fillStyle = 'rgba(254, 240, 138, 0.8)';
+      ctx.fillRect(-2.3, -7.2, 1.7, 2.0);
+      ctx.fillRect(0.6, -7.2, 1.7, 2.0);
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.85)';
+      ctx.fillRect(-2.3, 5.2, 1.7, 1.8);
+      ctx.fillRect(0.6, 5.2, 1.7, 1.8);
+    }
+    ctx.restore();
+  }
+
   private drawHighwaysAndTraffic(
     ctx: CanvasRenderingContext2D,
     transit: HongqiaoTransitSimulator,
@@ -1041,45 +1107,63 @@ export class HongqiaoRenderer {
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    for (const hw of HIGHWAYS) {
-      ctx.strokeStyle = palette.highwayEdge;
-      ctx.lineWidth = hw.width + 4;
-      ctx.beginPath();
-      hw.points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-      ctx.stroke();
 
-      ctx.strokeStyle = palette.highwayBg;
-      ctx.lineWidth = hw.width;
-      ctx.beginPath();
-      hw.points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-      ctx.stroke();
+    const hasOsmRoads = OSM_ROADS.length > 0;
+    const groundDeck = palette.isDark ? '#1D293B' : '#8E9BAE';
+    const groundCurb = palette.isDark ? '#334155' : '#64748B';
 
-      ctx.strokeStyle = 'rgba(253, 224, 71, 0.55)';
-      ctx.lineWidth = 1.2;
-      ctx.setLineDash([12, 12]);
-      ctx.beginPath();
-      hw.points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-      ctx.stroke();
+    if (hasOsmRoads) {
+      // Pass 1: Underground / sunken tunnel links
+      ctx.save();
+      ctx.strokeStyle = palette.isDark ? 'rgba(15, 23, 42, 0.72)' : 'rgba(71, 85, 105, 0.32)';
+      ctx.lineWidth = 8.5;
+      ctx.setLineDash([8, 6]);
+      strokeRoadBatch(ctx, ROAD_BUCKETS.tunnel);
       ctx.setLineDash([]);
+      ctx.restore();
+
+      // Pass 2: Ground urban arterial network (tertiary -> secondary -> primary)
+      const groundGroups = [
+        { list: ROAD_BUCKETS.gTertiary, width: 7.5, dash: false },
+        { list: ROAD_BUCKETS.gSecondary, width: 10.5, dash: true },
+        { list: ROAD_BUCKETS.gPrimary, width: 13.5, dash: true },
+      ];
+      for (const grp of groundGroups) {
+        ctx.strokeStyle = groundCurb;
+        ctx.lineWidth = grp.width + 2.4;
+        strokeRoadBatch(ctx, grp.list);
+
+        ctx.strokeStyle = groundDeck;
+        ctx.lineWidth = grp.width;
+        strokeRoadBatch(ctx, grp.list);
+
+        if (grp.dash) {
+          ctx.strokeStyle = palette.isDark ? 'rgba(226, 232, 240, 0.25)' : 'rgba(255, 255, 255, 0.45)';
+          ctx.lineWidth = 0.9;
+          ctx.setLineDash([9, 9]);
+          strokeRoadBatch(ctx, grp.list);
+          ctx.setLineDash([]);
+        }
+      }
+    } else {
+      for (const hw of HIGHWAYS) {
+        ctx.strokeStyle = palette.highwayEdge;
+        ctx.lineWidth = hw.width + 4;
+        ctx.beginPath();
+        hw.points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+        ctx.stroke();
+
+        ctx.strokeStyle = palette.highwayBg;
+        ctx.lineWidth = hw.width;
+        ctx.beginPath();
+        hw.points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+        ctx.stroke();
+      }
     }
 
-    // Highway vehicles
+    // Pass 3: Ground vehicles
     for (const car of transit.roadVehicles) {
-      ctx.save();
-      ctx.translate(car.x, car.y);
-      ctx.scale(1, -1);
-      ctx.rotate((car.heading * Math.PI) / 180);
-      ctx.fillStyle = car.color;
-      ctx.fillRect(-3.2, -5.5, 6.4, 11);
-      if (palette.isDark) {
-        ctx.fillStyle = 'rgba(254, 240, 138, 0.75)';
-        ctx.fillRect(-2.4, -7.5, 1.8, 2);
-        ctx.fillRect(0.6, -7.5, 1.8, 2);
-        ctx.fillStyle = 'rgba(239, 68, 68, 0.8)';
-        ctx.fillRect(-2.4, 5.5, 1.8, 1.8);
-        ctx.fillRect(0.6, 5.5, 1.8, 1.8);
-      }
-      ctx.restore();
+      if (!car.elevated) this.drawRoadCar(ctx, car, palette.isDark);
     }
 
     // Bus Hub Terminal Pads (东交通中心 / 西交通中心 / T1公交站)
@@ -1181,7 +1265,7 @@ export class HongqiaoRenderer {
       ctx.fillRect(taxi.x - 3.2, taxi.y - 5.2, 6.4, 10.4);
     }
 
-    // Surface traffic lights along Shenkun Rd
+    // Real ground intersection traffic signals
     const lightColor =
       transit.trafficLightPhase === 'NS_GREEN'
         ? '#22C55E'
@@ -1190,13 +1274,59 @@ export class HongqiaoRenderer {
           : '#EF4444';
     for (const tl of TRAFFIC_LIGHTS) {
       ctx.fillStyle = '#0F172A';
-      ctx.fillRect(tl.x - 14, tl.y - 4, 28, 8);
+      ctx.beginPath();
+      ctx.roundRect(tl.x - 10, tl.y - 4, 20, 8, 3);
+      ctx.fill();
       ctx.fillStyle = lightColor;
       ctx.beginPath();
-      ctx.arc(tl.x - 8, tl.y, 3.2, 0, Math.PI * 2);
-      ctx.arc(tl.x + 8, tl.y, 3.2, 0, Math.PI * 2);
+      ctx.arc(tl.x - 5, tl.y, 2.5, 0, Math.PI * 2);
+      ctx.arc(tl.x + 5, tl.y, 2.5, 0, Math.PI * 2);
       ctx.fill();
     }
+
+    // Pass 4: Elevated Interchange Ramps & Expressways (with SE viaduct drop shadow)
+    if (hasOsmRoads) {
+      const elevatedGroups = [
+        { list: ROAD_BUCKETS.ramps, width: 9.5, dash: false },
+        { list: ROAD_BUCKETS.trunk, width: 15, dash: true },
+        { list: ROAD_BUCKETS.motorway, width: 17.5, dash: true },
+      ];
+      for (const grp of elevatedGroups) {
+        if (grp.list.length === 0) continue;
+        // Drop shadow
+        ctx.save();
+        ctx.translate(5, -5);
+        ctx.strokeStyle = palette.isDark ? 'rgba(0, 0, 0, 0.56)' : 'rgba(15, 23, 42, 0.28)';
+        ctx.lineWidth = grp.width + 4.5;
+        strokeRoadBatch(ctx, grp.list);
+        ctx.restore();
+
+        // Viaduct concrete parapet edge
+        ctx.strokeStyle = palette.highwayEdge;
+        ctx.lineWidth = grp.width + 3.2;
+        strokeRoadBatch(ctx, grp.list);
+
+        // Viaduct asphalt deck
+        ctx.strokeStyle = palette.highwayBg;
+        ctx.lineWidth = grp.width;
+        strokeRoadBatch(ctx, grp.list);
+
+        // Center divider / lane dash
+        if (grp.dash) {
+          ctx.strokeStyle = 'rgba(253, 224, 71, 0.52)';
+          ctx.lineWidth = 1.1;
+          ctx.setLineDash([12, 12]);
+          strokeRoadBatch(ctx, grp.list);
+          ctx.setLineDash([]);
+        }
+      }
+    }
+
+    // Pass 5: Elevated Expressway Vehicles on top of viaduct decks
+    for (const car of transit.roadVehicles) {
+      if (car.elevated) this.drawRoadCar(ctx, car, palette.isDark);
+    }
+
     ctx.restore();
   }
 
@@ -2036,6 +2166,21 @@ export class HongqiaoRenderer {
       for (const hub of BUS_HUBS) {
         const sp = this.worldToScreen(hub.pos.x, hub.pos.y);
         tryPill(sp.x, sp.y - 18, `🚌 ${hub.shortLabel}`, palette.pillBg, hub.color, palette.labelText);
+      }
+    }
+
+    // 6. Road network name badges
+    if (this.camera.zoom >= 0.42) {
+      for (const rl of OSM_ROAD_LABELS) {
+        const sp = this.worldToScreen(rl.pos.x, rl.pos.y);
+        tryPill(
+          sp.x,
+          sp.y,
+          rl.name,
+          palette.isDark ? 'rgba(15, 23, 42, 0.8)' : 'rgba(248, 250, 252, 0.85)',
+          rl.elevated ? 'rgba(245, 158, 11, 0.55)' : 'rgba(148, 163, 184, 0.45)',
+          palette.isDark ? '#CBD5E1' : '#334155',
+        );
       }
     }
 

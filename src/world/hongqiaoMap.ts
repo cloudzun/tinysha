@@ -1,4 +1,5 @@
 import osmHub from '../data/osm-hub-geometry.json';
+import osmRoadsRaw from '../data/osm-roads.json';
 
 export interface Point2D {
   x: number;
@@ -470,10 +471,70 @@ export const SKYBRIDGES: { from: Point2D; to: Point2D }[] = [
   { from: { x: -1255, y: -245 }, to: { x: -1235, y: -245 } },
 ];
 
-export const TRAFFIC_LIGHTS: Point2D[] = [
-  { x: -1150, y: 320 },
-  { x: -1150, y: -560 },
-];
+export const TRAFFIC_LIGHTS: Point2D[] =
+  Array.isArray(osmRoadsRaw.signals) && osmRoadsRaw.signals.length > 0
+    ? osmRoadsRaw.signals.map(([lat, lon]) => latLonToWorld(lat, lon))
+    : [
+        { x: -1150, y: 320 },
+        { x: -1150, y: -560 },
+      ];
+
+export type OsmRoadClass = 'motorway' | 'trunk' | 'ramp' | 'primary' | 'secondary' | 'tertiary';
+
+export interface OsmRoadWay {
+  id: string;
+  cls: OsmRoadClass;
+  layer: number;
+  oneway: boolean;
+  name: string;
+  points: Point2D[];
+}
+
+export interface OsmTrafficRoute {
+  id: string;
+  name: string;
+  cls: OsmRoadClass;
+  elevated: boolean;
+  oneway: boolean;
+  points: Point2D[];
+}
+
+export interface OsmRoadLabel {
+  name: string;
+  pos: Point2D;
+  elevated: boolean;
+}
+
+export const OSM_ROADS: OsmRoadWay[] = (osmRoadsRaw.roads ?? []).map((r) => ({
+  id: r.id,
+  cls: r.cls as OsmRoadClass,
+  layer: Number(r.layer ?? 0),
+  oneway: Boolean((r as { oneway?: boolean }).oneway),
+  name: (r as { name?: string }).name ?? '',
+  points: r.points.map(([lat, lon]) => latLonToWorld(lat, lon)),
+}));
+
+export const OSM_TRAFFIC_ROUTES: OsmTrafficRoute[] = (osmRoadsRaw.trafficRoutes ?? []).map((tr) => ({
+  id: tr.id,
+  name: tr.name,
+  cls: tr.cls as OsmRoadClass,
+  elevated: Boolean(tr.elevated),
+  oneway: Boolean(tr.oneway),
+  points: tr.points.map(([lat, lon]) => latLonToWorld(lat, lon)),
+}));
+
+export const OSM_ROAD_LABELS: OsmRoadLabel[] = (osmRoadsRaw.labels ?? []).map((lb) => ({
+  name: lb.name,
+  pos: latLonToWorld(lb.pos[0], lb.pos[1]),
+  elevated: Boolean(lb.elevated),
+}));
+
+export const OSM_BUS_CORRIDORS: Record<string, Point2D[]> = Object.fromEntries(
+  Object.entries(osmRoadsRaw.busCorridors ?? {}).map(([key, pts]) => [
+    key,
+    (pts as [number, number][]).map(([lat, lon]) => latLonToWorld(lat, lon)),
+  ]),
+);
 
 export interface MetroLineSpec {
   id: string;

@@ -3,6 +3,7 @@ import type { HongqiaoTransitSimulator } from '../sim/transitSim';
 import {
   METRO_LINES,
   OSM_BUILDINGS,
+  OSM_ROADS,
   RUNWAYS,
   TRANSFER_CORRIDORS,
 } from '../world/hongqiaoMap';
@@ -76,6 +77,20 @@ export class HongqiaoMinimapRenderer {
       }
       ctx.fill();
     }
+
+    // Elevated expressways & arterials
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.36)';
+    ctx.lineWidth = 0.9;
+    ctx.beginPath();
+    for (const r of OSM_ROADS) {
+      if (r.cls !== 'motorway' && r.cls !== 'trunk') continue;
+      r.points.forEach((pt, idx) => {
+        const p = toPx(pt.x, pt.y);
+        if (idx === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      });
+    }
+    ctx.stroke();
 
     // Runways
     ctx.strokeStyle = 'rgba(226, 232, 240, 0.55)';

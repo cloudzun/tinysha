@@ -13,6 +13,8 @@ import {
   BUS_HUBS,
   HIGHWAYS,
   METRO_LINES,
+  OSM_BUS_CORRIDORS,
+  OSM_TRAFFIC_ROUTES,
   type Point2D,
   RAIL_TRACKS,
   TRAFFIC_LIGHTS,
@@ -87,7 +89,9 @@ export interface HubBus {
 }
 
 export interface RoadVehicle {
-  highwayIdx: number;
+  routeIdx: number;
+  elevated: boolean;
+  oneway: boolean;
   progress: number;
   laneSign: 1 | -1;
   speed: number;
@@ -179,10 +183,27 @@ function mapTrackToIndex(yard: AohTrainLite['yard'], track: number): number {
 }
 
 function buildBusCorridors(): Point2D[][] {
+  const eastN = OSM_BUS_CORRIDORS.EAST_HUB_N;
+  const eastS = OSM_BUS_CORRIDORS.EAST_HUB_S;
+  const westN = OSM_BUS_CORRIDORS.WEST_HUB_N;
+  const westS = OSM_BUS_CORRIDORS.WEST_HUB_S;
+  const t1N = OSM_BUS_CORRIDORS.T1_STOP_N;
+  const t1S = OSM_BUS_CORRIDORS.T1_STOP_S;
+
+  if (
+    eastN?.length >= 2 &&
+    eastS?.length >= 2 &&
+    westN?.length >= 2 &&
+    westS?.length >= 2 &&
+    t1N?.length >= 2 &&
+    t1S?.length >= 2
+  ) {
+    return [eastN, eastS, westN, westS, t1N, t1S];
+  }
+
   const east = BUS_HUBS.find((h) => h.id === 'EAST_HUB')?.pos ?? { x: -1188, y: -223 };
   const west = BUS_HUBS.find((h) => h.id === 'WEST_HUB')?.pos ?? { x: -1961, y: -227 };
   const t1 = BUS_HUBS.find((h) => h.id === 'T1_STOP')?.pos ?? { x: 854, y: -241 };
-
   const songzeW = HIGHWAYS[0].points[1];
   const songzeC = HIGHWAYS[0].points[2];
   const songzeE = HIGHWAYS[0].points[3];
@@ -193,22 +214,50 @@ function buildBusCorridors(): Point2D[][] {
   const s20S = HIGHWAYS[3].points[3];
 
   return [
-    // 0: EAST_HUB north via Shenkun Rd -> Songze Elevated
-    [east, { x: -1150, y: -220 }, { x: -1150, y: 380 }, { x: -1150, y: 1520 }, songzeW],
-    // 1: EAST_HUB south via Shenkun Rd -> Yan'an/G50 Elevated
-    [east, { x: -1150, y: -220 }, { x: -1150, y: -900 }, { x: -1150, y: -1930 }, yananC],
-    // 2: WEST_HUB north via Jiamin Elevated -> Songze
-    [west, { x: -2260, y: -230 }, { x: -2260, y: 400 }, jiaminN, songzeC],
-    // 3: WEST_HUB south via Jiamin Elevated
-    [west, { x: -2260, y: -230 }, { x: -2240, y: -1100 }, jiaminS],
-    // 4: T1_STOP north via S20 Outer Ring
-    [t1, { x: 1150, y: -240 }, { x: 1160, y: 200 }, s20N, songzeE],
-    // 5: T1_STOP south via S20 Outer Ring
-    [t1, { x: 1150, y: -240 }, { x: 1140, y: -1200 }, s20S],
+    [east, { x: -1150, y: -220 }, songzeW],
+    [east, { x: -1150, y: -220 }, yananC],
+    [west, jiaminN, songzeC],
+    [west, jiaminS],
+    [t1, s20N, songzeE],
+    [t1, s20S],
   ];
 }
 
 const BUS_CORRIDORS = buildBusCorridors();
+const BUS_CORRIDOR_LENGTHS = BUS_CORRIDORS.map((pts) => {
+  let len = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    len += Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+  }
+  return Math.max(400, len);
+});
+
+interface ActiveTrafficRoute {
+  points: Point2D[];
+  lengthM: number;
+  elevated: boolean;
+  oneway: boolean;
+}
+
+const ACTIVE_TRAFFIC_ROUTES: ActiveTrafficRoute[] = (
+  OSM_TRAFFIC_ROUTES.length > 0
+    ? OSM_TRAFFIC_ROUTES.map((r) => ({
+        points: r.points,
+        elevated: r.elevated,
+        oneway: r.oneway,
+      }))
+    : HIGHWAYS.map((hw) => ({
+        points: hw.points,
+        elevated: true,
+        oneway: false,
+      }))
+).map((r) => {
+  let lengthM = 0;
+  for (let i = 0; i < r.points.length - 1; i++) {
+    lengthM += Math.hypot(r.points[i + 1].x - r.points[i].x, r.points[i + 1].y - r.points[i].y);
+  }
+  return { ...r, lengthM: Math.max(300, lengthM) };
+});
 
 function pickRoadIdxForHub(hubId: BusHubId, routeIdx: number): number {
   if (hubId === 'EAST_HUB') return routeIdx % 2 === 0 ? 0 : 1;
@@ -542,7 +591,7 @@ export class HongqiaoTransitSimulator {
         roadIdx,
         progress,
         dir,
-        speed: row.isAirportExpress ? 0.032 : 0.024,
+        speed: (row.isAirportExpress ? 17.5 : 12.5) / BUS_CORRIDOR_LENGTHS[roadIdx],
         x: s.x,
         y: s.y,
         heading: dir === 1 ? s.heading : (s.heading + 180) % 360,
@@ -577,17 +626,22 @@ export class HongqiaoTransitSimulator {
 
   private seedRoads(): void {
     const carColors = ['#F8FAFC', '#CBD5E1', '#1E293B', '#2DD4BF', '#FACC15', '#38BDF8'];
-    for (let hIdx = 0; hIdx < HIGHWAYS.length; hIdx++) {
-      const count = 14;
+    for (let rIdx = 0; rIdx < ACTIVE_TRAFFIC_ROUTES.length; rIdx++) {
+      const route = ACTIVE_TRAFFIC_ROUTES[rIdx];
+      const count = Math.max(2, Math.min(6, Math.round(route.lengthM / 900) + (route.elevated ? 1 : 0)));
+      const baseMs = route.elevated ? 20 : 12.5;
       for (let i = 0; i < count; i++) {
-        const laneSign: 1 | -1 = i % 2 === 0 ? 1 : -1;
-        const p = Math.random();
-        const s = samplePolyline(HIGHWAYS[hIdx].points, p);
+        const laneSign: 1 | -1 = route.oneway ? 1 : i % 2 === 0 ? 1 : -1;
+        const p = (i / count + Math.random() * 0.14) % 1;
+        const s = samplePolyline(route.points, p);
+        const speedMs = baseMs + Math.random() * (route.elevated ? 6 : 4);
         this.roadVehicles.push({
-          highwayIdx: hIdx,
+          routeIdx: rIdx,
+          elevated: route.elevated,
+          oneway: route.oneway,
           progress: p,
           laneSign,
-          speed: 0.015 + Math.random() * 0.012,
+          speed: speedMs / route.lengthM,
           color: carColors[Math.floor(Math.random() * carColors.length)],
           x: s.x,
           y: s.y,
@@ -776,11 +830,11 @@ export class HongqiaoTransitSimulator {
           : 'EW_GREEN';
 
     for (const car of this.roadVehicles) {
-      const hw = HIGHWAYS[car.highwayIdx];
+      const route = ACTIVE_TRAFFIC_ROUTES[car.routeIdx];
       let paused = false;
-      if (hw.id === 'shenkun' && this.trafficLightPhase !== 'NS_GREEN') {
+      if (!car.elevated && this.trafficLightPhase !== 'NS_GREEN') {
         for (const tl of TRAFFIC_LIGHTS) {
-          if (Math.hypot(car.x - tl.x, car.y - tl.y) < 65) {
+          if (Math.hypot(car.x - tl.x, car.y - tl.y) < 42) {
             paused = true;
             break;
           }
@@ -791,17 +845,17 @@ export class HongqiaoTransitSimulator {
         if (car.progress > 1) car.progress = 0;
         if (car.progress < 0) car.progress = 1;
       }
-      const s = samplePolyline(hw.points, car.progress);
+      const s = samplePolyline(route.points, car.progress);
       const rad = (s.heading * Math.PI) / 180;
       const rightX = Math.cos(rad);
       const rightY = -Math.sin(rad);
-      const offset = car.laneSign * (hw.width * 0.24);
+      const offset = car.oneway ? 0 : car.laneSign * (car.elevated ? 3.8 : 2.8);
       car.x = s.x + rightX * offset;
       car.y = s.y + rightY * offset;
       car.heading = car.laneSign === 1 ? s.heading : (s.heading + 180) % 360;
     }
 
-    // 3a. Update Hub Buses along bus hub connectors & highways
+    // 3a. Update Hub Buses along real OSM road corridors
     for (const bus of this.hubBuses) {
       const corridor = BUS_CORRIDORS[bus.roadIdx];
       let paused = false;
@@ -809,9 +863,9 @@ export class HongqiaoTransitSimulator {
         // Non-operating route (e.g., night line during day) waits neatly at its hub bay
         bus.progress = 0.02;
         paused = true;
-      } else if ((bus.roadIdx === 0 || bus.roadIdx === 1) && this.trafficLightPhase !== 'NS_GREEN') {
+      } else if (this.trafficLightPhase !== 'NS_GREEN') {
         for (const tl of TRAFFIC_LIGHTS) {
-          if (Math.hypot(bus.x - tl.x, bus.y - tl.y) < 65) {
+          if (Math.hypot(bus.x - tl.x, bus.y - tl.y) < 42) {
             paused = true;
             break;
           }
@@ -833,7 +887,7 @@ export class HongqiaoTransitSimulator {
       const rad = (s.heading * Math.PI) / 180;
       const rightX = Math.cos(rad);
       const rightY = -Math.sin(rad);
-      const laneOffset = bus.dir * 5;
+      const laneOffset = bus.dir * 2.2;
       bus.x = s.x + rightX * laneOffset;
       bus.y = s.y + rightY * laneOffset;
       bus.heading = bus.dir === 1 ? s.heading : (s.heading + 180) % 360;
