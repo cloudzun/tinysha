@@ -350,3 +350,126 @@ export function getMetroStationBoard(
     };
   });
 }
+
+export interface ActiveMetroTrip {
+  tripKey: string;
+  lineId: MetroLineId;
+  direction: 1 | -1;
+  progress: number;
+  terminus: string;
+  headwayMin: number;
+  nextMin: number | null;
+  statusZh: string;
+  isDwelling: boolean;
+}
+
+const LINE_TERMINUS_META: {
+  lineId: MetroLineId;
+  direction: 1 | -1;
+  station: MetroStationKey;
+  terminusHint: string;
+  stopFractions: number[];
+}[] = [
+  { lineId: 'line2', direction: 1, station: '虹桥火车站', terminusHint: '浦东', stopFractions: [0.22, 0.42] },
+  { lineId: 'line2', direction: -1, station: '虹桥2号航站楼', terminusHint: '国家会展', stopFractions: [0.58, 0.78] },
+  { lineId: 'line10', direction: 1, station: '虹桥火车站', terminusHint: '基隆路', stopFractions: [0.22, 0.42, 0.74] },
+  { lineId: 'line10', direction: -1, station: '虹桥2号航站楼', terminusHint: '虹桥火车站', stopFractions: [0.26, 0.58, 0.78] },
+  { lineId: 'line17', direction: 1, station: '虹桥火车站', terminusHint: '虹桥火车站', stopFractions: [0.92] },
+  { lineId: 'line17', direction: -1, station: '虹桥火车站', terminusHint: '西岑', stopFractions: [0.08] },
+  { lineId: 'airport-link', direction: 1, station: '虹桥2号航站楼', terminusHint: '浦东', stopFractions: [0.36] },
+  { lineId: 'airport-link', direction: -1, station: '虹桥2号航站楼', terminusHint: '虹桥', stopFractions: [0.64] },
+];
+
+function mapMetroAgeToProgress(
+  ageMin: number,
+  runMin: number,
+  dwellMin: number,
+  stopFractions: number[],
+): { progress: number; isDwelling: boolean } | null {
+  let cursorMin = 0;
+  let prevFrac = 0;
+  for (const sf of stopFractions) {
+    const legMin = (sf - prevFrac) * runMin;
+    if (ageMin <= cursorMin + legMin) {
+      const t = legMin > 0 ? (ageMin - cursorMin) / legMin : 1;
+      return { progress: prevFrac + (sf - prevFrac) * Math.max(0, Math.min(1, t)), isDwelling: false };
+    }
+    cursorMin += legMin;
+    if (ageMin <= cursorMin + dwellMin) {
+      return { progress: sf, isDwelling: true };
+    }
+    cursorMin += dwellMin;
+    prevFrac = sf;
+  }
+  const tailMin = (1 - prevFrac) * runMin;
+  if (ageMin <= cursorMin + tailMin) {
+    const t = tailMin > 0 ? (ageMin - cursorMin) / tailMin : 1;
+    return { progress: prevFrac + (1 - prevFrac) * Math.max(0, Math.min(1, t)), isDwelling: false };
+  }
+  return null;
+}
+
+export function getActiveMetroScheduledTrips(
+  nowDate: Date,
+  lineLengthById: Record<string, number>,
+): ActiveMetroTrip[] {
+  const nowExactMin = getShanghaiExactMinutes(nowDate);
+  const nowMin = Math.floor(nowExactMin);
+  const trips: ActiveMetroTrip[] = [];
+
+  for (const meta of LINE_TERMINUS_META) {
+    const spec =
+      METRO_SERVICES.find(
+        (s) =>
+          s.lineId === meta.lineId &&
+          s.station === meta.station &&
+          s.terminus.includes(meta.terminusHint),
+      ) ??
+      METRO_SERVICES.find((s) => s.lineId === meta.lineId && (meta.direction === 1 ? !s.isTerminatingStop : Boolean(s.isTerminatingStop)));
+    if (!spec) continue;
+
+    const firstMin = parseHHMM(spec.firstTrain);
+    const lastMin = parseHHMM(spec.lastTrain);
+    const operating = nowExactMin >= firstMin && nowExactMin <= lastMin;
+    const { headwayMin } = resolveHeadwayAndPeriod(meta.lineId, nowMin, operating);
+
+    const lineLenM = lineLengthById[meta.lineId] ?? 3200;
+    const speedMs = meta.lineId === 'airport-link' ? 32 : 20;
+    const runMin = lineLenM / speedMs / 60;
+    const dwellMin = 0.2;
+    const totalDurationMin = runMin + meta.stopFractions.length * dwellMin;
+
+    const phase = spec.phaseOffsetMin % headwayMin;
+    const minK = Math.max(0, Math.floor((nowExactMin - totalDurationMin - firstMin - phase) / headwayMin));
+    const maxK = Math.floor((Math.min(nowExactMin, lastMin) - firstMin - phase) / headwayMin);
+
+    const nextStep = Math.max(0, Math.ceil((nowExactMin - firstMin - phase) / headwayMin));
+    const nextDep = Math.min(lastMin, firstMin + phase + nextStep * headwayMin);
+    const nextMin = operating ? Math.max(0, Math.floor(nextDep - nowExactMin)) : null;
+
+    for (let k = minK; k <= maxK; k++) {
+      const depMin = firstMin + phase + k * headwayMin;
+      if (depMin < firstMin || depMin > lastMin) continue;
+      const ageMin = nowExactMin - depMin;
+      if (ageMin < 0 || ageMin > totalDurationMin) continue;
+
+      const mapped = mapMetroAgeToProgress(ageMin, runMin, dwellMin, meta.stopFractions);
+      if (!mapped) continue;
+
+      const progress = meta.direction === 1 ? mapped.progress : 1 - mapped.progress;
+      trips.push({
+        tripKey: `metro-${meta.lineId}-${meta.direction}-${Math.round(depMin)}`,
+        lineId: meta.lineId,
+        direction: meta.direction,
+        progress: Math.max(0, Math.min(1, progress)),
+        terminus: spec.terminus,
+        headwayMin,
+        nextMin,
+        statusZh: mapped.isDwelling ? '停靠站台上下客' : `正点运营 · 每${headwayMin}分`,
+        isDwelling: mapped.isDwelling,
+      });
+    }
+  }
+
+  return trips;
+}

@@ -31,11 +31,11 @@ let metar: MetarData | null = null;
 let manualFlowOverride: RunwayFlow | null = null;
 let timeMode: TimeOfDayMode = 'auto';
 let simSpeed = 1;
-let simClockOffsetMs = 0;
+let simClockMs = Date.now();
 let isSimTimeCustom = false;
 let isPaused = false;
-let pausedSimMs = Date.now();
 let showMetro = true;
+let showRoads = false;
 let showTransfers = false;
 let showLabels = true;
 let showWeatherFx = true;
@@ -55,8 +55,7 @@ let hsrScheduleMap = new Map<string, AohTrainLite>(
 );
 
 function getSimNowDate(): Date {
-  if (isPaused) return new Date(pausedSimMs);
-  return isSimTimeCustom ? new Date(Date.now() + simClockOffsetMs) : new Date();
+  return new Date(simClockMs);
 }
 
 function parseClockHhmm(str: string | undefined): number | null {
@@ -152,15 +151,14 @@ function computeHubTelemetry(aircraft: AircraftState[]): HubTelemetrySnapshot {
 function setSimClockMinutes(targetMin: number | null): void {
   if (targetMin === null) {
     isSimTimeCustom = false;
-    simClockOffsetMs = 0;
     isPaused = false;
+    simClockMs = Date.now();
   } else {
     const now = new Date();
     const curMin = getShanghaiMinutesOfDay(now);
     const diffMin = targetMin - curMin;
-    simClockOffsetMs = diffMin * 60_000;
+    simClockMs = now.getTime() + diffMin * 60_000;
     isSimTimeCustom = true;
-    pausedSimMs = now.getTime() + simClockOffsetMs;
   }
   const effective = getSimNowDate();
   flightSim.reseedForTime(isSimTimeCustom || isPaused ? effective : null);
@@ -273,20 +271,15 @@ const hud = new TinyShaHud(
       }
     },
     onTogglePause: () => {
-      if (!isPaused) {
-        pausedSimMs = getSimNowDate().getTime();
-        isPaused = true;
-        hud.showToast('⏸ 仿真已暂停（按 Space 继续）');
-      } else {
-        if (isSimTimeCustom) {
-          simClockOffsetMs = pausedSimMs - Date.now();
-        }
-        isPaused = false;
-        hud.showToast('▶ 仿真已恢复运行');
-      }
+      isPaused = !isPaused;
+      hud.showToast(isPaused ? '⏸ 仿真已暂停（按 Space 继续）' : '▶ 仿真已恢复运行');
     },
     onToggleMetro: () => {
       showMetro = !showMetro;
+    },
+    onToggleRoads: () => {
+      showRoads = !showRoads;
+      hud.showToast(showRoads ? '🛣️ 已显示城市公路、高架与枢纽公交图层' : '已隐藏城市公路路网图层');
     },
     onToggleTransfers: () => {
       showTransfers = !showTransfers;
@@ -385,12 +378,13 @@ const hud = new TinyShaHud(
       }
     },
     onSelectBusRoute: (routeId) => {
+      showRoads = true;
       const bus = transitSim.focusBusRoute(routeId);
       if (bus) {
         selectedEntityId = bus.id;
         selectedType = 'bus';
         renderer.setCameraTarget(bus.x, bus.y, Math.max(renderer.camera.zoom, 0.78), bus.id);
-        hud.showToast(`🚌 已定位 ${bus.routeNo}（${bus.hubName}）`);
+        hud.showToast(`🚌 已开启路网并定位 ${bus.routeNo}（${bus.hubName}）`);
       } else {
         hud.showToast(`当前时段该线路暂无在线班车`);
       }
@@ -500,6 +494,7 @@ const hud = new TinyShaHud(
     isSimTimeCustom: false,
     isPaused: false,
     showMetro,
+    showRoads,
     showTransfers,
     showLabels,
     showWeatherFx,
@@ -572,6 +567,7 @@ canvas.addEventListener('pointerup', (e) => {
       activeAircraftList(),
       transitSim,
       showMetro,
+      showRoads,
     );
     if (picked) {
       if (picked.kind === 'aircraft') {
@@ -618,7 +614,7 @@ canvas.addEventListener(
 
 function visibleFidsRows(force = false, allowBackground = false): FidsFlightRow[] {
   if (!force && !allowBackground && !hud.isFidsOpen()) return fidsCache?.rows ?? [];
-  const key = `${Math.floor(simClockSec)}:${flightSim.getFidsDataVersion()}:${isSimTimeCustom ? Math.round(simClockOffsetMs / 60000) : 'live'}`;
+  const key = `${Math.floor(simClockSec)}:${flightSim.getFidsDataVersion()}:${Math.floor(simClockMs / 60000)}`;
   if (!force && fidsCache && fidsCache.key === key) return fidsCache.rows;
   const rows = flightSim.getFidsRows(getSimNowDate());
   fidsCache = { key, rows };
@@ -633,17 +629,12 @@ window.addEventListener('keydown', (e) => {
     immersiveMode = !immersiveMode;
   } else if (e.code === 'Space') {
     e.preventDefault();
-    if (!isPaused) {
-      pausedSimMs = getSimNowDate().getTime();
-      isPaused = true;
-      hud.showToast('⏸ 仿真已暂停（按 Space 继续）');
-    } else {
-      if (isSimTimeCustom) simClockOffsetMs = pausedSimMs - Date.now();
-      isPaused = false;
-      hud.showToast('▶ 仿真已恢复运行');
-    }
+    isPaused = !isPaused;
+    hud.showToast(isPaused ? '⏸ 仿真已暂停（按 Space 继续）' : '▶ 仿真已恢复运行');
   } else if (e.code === 'KeyM') {
     showMetro = !showMetro;
+  } else if (e.code === 'KeyR') {
+    showRoads = !showRoads;
   } else if (e.code === 'KeyT') {
     showTransfers = !showTransfers;
   } else if (e.code === 'KeyL') {
@@ -675,6 +666,13 @@ function tick(now: number): void {
   lastTime = now;
   const simDt = isPaused ? 0 : realDt * simSpeed;
   simClockSec += simDt;
+  if (!isPaused) {
+    if (!isSimTimeCustom && simSpeed === 1) {
+      simClockMs = Date.now();
+    } else {
+      simClockMs += simDt * 1000;
+    }
+  }
   const simNowDate = getSimNowDate();
 
   if (!isPaused) {
@@ -702,6 +700,7 @@ function tick(now: number): void {
       timeMode,
       simNowDate,
       showMetro,
+      showRoads,
       showTransfers,
       showLabels,
       showWeatherFx,
@@ -722,7 +721,7 @@ function tick(now: number): void {
         aircraft,
         transitSim,
         renderer.getWorldViewportBounds(),
-        { showMetro, showTransfers, selectedEntityId },
+        { showMetro, showRoads, showTransfers, selectedEntityId },
       );
     }
 
@@ -735,6 +734,7 @@ function tick(now: number): void {
       isSimTimeCustom,
       isPaused,
       showMetro,
+      showRoads,
       showTransfers,
       showLabels,
       showWeatherFx,

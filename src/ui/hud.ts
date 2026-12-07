@@ -38,6 +38,7 @@ export interface HudActions {
   onSetSimMinutes: (minutes: number | null) => void;
   onTogglePause: () => void;
   onToggleMetro: () => void;
+  onToggleRoads: () => void;
   onToggleTransfers: () => void;
   onToggleLabels: () => void;
   onToggleWeather: () => void;
@@ -74,6 +75,7 @@ export interface HudState {
   isSimTimeCustom: boolean;
   isPaused: boolean;
   showMetro: boolean;
+  showRoads: boolean;
   showTransfers: boolean;
   showLabels: boolean;
   showWeatherFx: boolean;
@@ -259,6 +261,7 @@ export class TinyShaHud {
           <button class="btn-pill" id="btn-telemetry">态势</button>
           <button class="btn-pill" id="btn-ds">数据源</button>
           <button class="btn-pill ${initial.showMetro ? 'active' : ''}" id="btn-metro">地铁</button>
+          <button class="btn-pill ${initial.showRoads ? 'active' : ''}" id="btn-roads" title="显示或隐藏城市路网、高架与枢纽公交图层 (快捷键 R)">路网</button>
           <button class="btn-pill ${initial.showTransfers ? 'active' : ''}" id="btn-transfers">换乘</button>
           <button class="btn-pill ${initial.showLabels ? 'active' : ''}" id="btn-labels">标签</button>
           <button class="btn-pill ${initial.showWeatherFx ? 'active' : ''}" id="btn-weather">天气</button>
@@ -479,6 +482,7 @@ export class TinyShaHud {
     });
 
     this.root.querySelector('#btn-metro')!.addEventListener('click', () => this.actions.onToggleMetro());
+    this.root.querySelector('#btn-roads')!.addEventListener('click', () => this.actions.onToggleRoads());
     this.root.querySelector('#btn-transfers')!.addEventListener('click', () => this.actions.onToggleTransfers());
     this.root.querySelector('#btn-labels')!.addEventListener('click', () => this.actions.onToggleLabels());
     this.root.querySelector('#btn-weather')!.addEventListener('click', () => this.actions.onToggleWeather());
@@ -1249,6 +1253,7 @@ export class TinyShaHud {
     this.root.querySelector('#btn-telemetry')!.classList.toggle('active', this.telemetryPopoverOpen);
     this.root.querySelector('#btn-ds')!.classList.toggle('active', this.dsOpen);
     this.root.querySelector('#btn-metro')!.classList.toggle('active', state.showMetro);
+    this.root.querySelector('#btn-roads')!.classList.toggle('active', state.showRoads);
     this.root.querySelector('#btn-transfers')!.classList.toggle('active', state.showTransfers);
     this.root.querySelector('#btn-labels')!.classList.toggle('active', state.showLabels);
     this.root.querySelector('#btn-weather')!.classList.toggle('active', state.showWeatherFx);

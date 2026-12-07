@@ -455,3 +455,121 @@ export function getBusBoardRows(nowDate: Date = new Date()): BusBoardRow[] {
 
   return rows.map((entry) => entry.row);
 }
+
+export interface ActiveBusTrip {
+  tripKey: string;
+  routeId: string;
+  routeNo: string;
+  hubId: BusHubId;
+  hubName: string;
+  bayLabel: string;
+  terminus: string;
+  fare: string;
+  isNight: boolean;
+  isAirportExpress: boolean;
+  color: string;
+  roadIdx: number;
+  dir: 1 | -1;
+  progress: number;
+  nextMin: number | null;
+  statusZh: string;
+}
+
+export function getActiveBusScheduledTrips(
+  nowDate: Date,
+  corridorLengthsM: number[],
+  pickRoadIdx: (hubId: BusHubId, routeIdx: number) => number,
+): ActiveBusTrip[] {
+  const nowExactMin = getShanghaiExactMinutes(nowDate);
+  const trips: ActiveBusTrip[] = [];
+
+  HONGQIAO_BUS_ROUTES.forEach((route, index) => {
+    const firstMin = parseHHMM(route.firstTrain);
+    const lastMin = parseHHMM(route.lastTrain);
+    const crossesMidnight = firstMin > lastMin;
+    const operating = crossesMidnight
+      ? nowExactMin >= firstMin || nowExactMin <= lastMin
+      : nowExactMin >= firstMin && nowExactMin <= lastMin;
+    if (!operating) return;
+
+    const elapsed = crossesMidnight
+      ? nowExactMin >= firstMin
+        ? nowExactMin - firstMin
+        : 1440 - firstMin + nowExactMin
+      : nowExactMin - firstMin;
+    const span = crossesMidnight ? 1440 - firstMin + lastMin : lastMin - firstMin;
+    const phase = (index * 3) % route.headwayMin;
+
+    const nextStep = Math.max(0, Math.ceil((elapsed - phase) / route.headwayMin));
+    const nextElapsed = Math.min(span, phase + nextStep * route.headwayMin);
+    const nextMin = Math.max(0, Math.floor(nextElapsed - elapsed));
+
+    const roadIdx = pickRoadIdx(route.hubId, index);
+    const corridorLenM = corridorLengthsM[roadIdx] ?? 2200;
+    const speedMs = route.isAirportExpress ? 17.5 : 12.5;
+    const runMin = corridorLenM / speedMs / 60;
+    const dwellMin = 0.16;
+    const totalWindowMin = dwellMin + runMin;
+
+    // 1. Outbound departures (hub bay -> urban road exit boundary, then vanish)
+    const minKOut = Math.max(0, Math.floor((elapsed - totalWindowMin - phase) / route.headwayMin));
+    const maxKOut = Math.floor((Math.min(elapsed, span) - phase) / route.headwayMin);
+    for (let k = minKOut; k <= maxKOut; k++) {
+      const depOffset = phase + k * route.headwayMin;
+      if (depOffset < 0 || depOffset > span) continue;
+      const age = elapsed - depOffset;
+      if (age < 0 || age > totalWindowMin) continue;
+      const progress = age <= dwellMin ? 0 : Math.min(1, (age - dwellMin) / runMin);
+      trips.push({
+        tripKey: `${route.id}-out-${Math.round(depOffset)}`,
+        routeId: route.id,
+        routeNo: route.routeNo,
+        hubId: route.hubId,
+        hubName: route.hubName,
+        bayLabel: route.bayLabel,
+        terminus: route.terminus,
+        fare: route.fare,
+        isNight: route.isNight,
+        isAirportExpress: route.isAirportExpress,
+        color: route.color,
+        roadIdx,
+        dir: 1,
+        progress,
+        nextMin,
+        statusZh: age <= dwellMin ? '枢纽站台上下客' : `发往 ${route.terminus}`,
+      });
+    }
+
+    // 2. Inbound arrivals (urban boundary -> hub bay, then vanish cleanly into bay)
+    const inPhase = (phase + route.headwayMin * 0.5) % route.headwayMin;
+    const minKIn = Math.max(0, Math.floor((elapsed - totalWindowMin - inPhase) / route.headwayMin));
+    const maxKIn = Math.floor((Math.min(elapsed, span) - inPhase) / route.headwayMin);
+    for (let k = minKIn; k <= maxKIn; k++) {
+      const enterOffset = inPhase + k * route.headwayMin;
+      if (enterOffset < 0 || enterOffset > span) continue;
+      const age = elapsed - enterOffset;
+      if (age < 0 || age > totalWindowMin) continue;
+      const progress = age < runMin ? Math.max(0, 1 - age / runMin) : 0;
+      trips.push({
+        tripKey: `${route.id}-in-${Math.round(enterOffset)}`,
+        routeId: route.id,
+        routeNo: route.routeNo,
+        hubId: route.hubId,
+        hubName: route.hubName,
+        bayLabel: route.bayLabel,
+        terminus: route.hubName,
+        fare: route.fare,
+        isNight: route.isNight,
+        isAirportExpress: route.isAirportExpress,
+        color: route.color,
+        roadIdx,
+        dir: -1,
+        progress,
+        nextMin,
+        statusZh: age >= runMin ? '进站终到清客' : `回程进站 · ${route.hubName}`,
+      });
+    }
+  });
+
+  return trips;
+}

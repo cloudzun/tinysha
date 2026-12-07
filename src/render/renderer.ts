@@ -48,6 +48,7 @@ export interface RenderOptions {
   timeMode: TimeOfDayMode;
   simNowDate?: Date;
   showMetro: boolean;
+  showRoads: boolean;
   showTransfers: boolean;
   showLabels: boolean;
   showWeatherFx: boolean;
@@ -257,6 +258,7 @@ export class HongqiaoRenderer {
     aircraft: AircraftState[],
     transit: HongqiaoTransitSimulator,
     showMetro = true,
+    showRoads = false,
   ): PickedEntity | null {
     const w = this.screenToWorld(screenX, screenY);
     const pickRadius = Math.max(26, 22 / this.camera.zoom);
@@ -287,17 +289,19 @@ export class HongqiaoRenderer {
       }
     }
 
-    // 3. Check Hub Buses
-    let bestBus: HubBus | null = null;
-    let bestBusDist = Math.max(18, 16 / this.camera.zoom);
-    for (const bus of transit.hubBuses) {
-      const d = Math.hypot(bus.x - w.x, bus.y - w.y);
-      if (d < bestBusDist) {
-        bestBusDist = d;
-        bestBus = bus;
+    // 3. Check Hub Buses (when road layer is visible)
+    if (showRoads) {
+      let bestBus: HubBus | null = null;
+      let bestBusDist = Math.max(18, 16 / this.camera.zoom);
+      for (const bus of transit.hubBuses) {
+        const d = Math.hypot(bus.x - w.x, bus.y - w.y);
+        if (d < bestBusDist) {
+          bestBusDist = d;
+          bestBus = bus;
+        }
       }
+      if (bestBus) return { kind: 'bus', bus: bestBus };
     }
-    if (bestBus) return { kind: 'bus', bus: bestBus };
 
     // 4. Check Metro trains (when underground X-ray layer is visible)
     if (showMetro) {
@@ -402,8 +406,10 @@ export class HongqiaoRenderer {
     // 4. Runways & approach lighting
     this.drawRunways(ctx, palette, opts.runwayFlow, timeSec);
 
-    // 5. Highways, road traffic, T2 taxi queue & Hub Buses
-    this.drawHighwaysAndTraffic(ctx, transit, palette, opts.selectedEntityId);
+    // 5. Urban road network, elevated expressways, road traffic, T2 taxi queue & Hub Buses
+    if (opts.showRoads) {
+      this.drawHighwaysAndTraffic(ctx, transit, palette, opts.selectedEntityId);
+    }
 
     // 6. Real OSM Rail Network & 8/16-car HSR trains
     this.drawRailAndTrains(ctx, transit, palette, opts.selectedEntityId);
@@ -2099,20 +2105,22 @@ export class HongqiaoRenderer {
       }
     }
 
-    // 3. Hub Bus tags
-    for (const bus of transit.hubBuses) {
-      const isSel = bus.id === opts.selectedEntityId;
-      if (!isSel && this.camera.zoom < 0.62) continue;
-      const sp = this.worldToScreen(bus.x, bus.y);
-      const label = `${bus.routeNo} → ${bus.terminus}`;
-      tryPill(
-        sp.x,
-        sp.y - 16,
-        label,
-        isSel ? 'rgba(14, 165, 233, 0.94)' : bus.color,
-        'rgba(255,255,255,0.22)',
-        '#FFFFFF',
-      );
+    // 3. Hub Bus tags (only when road layer is visible)
+    if (opts.showRoads) {
+      for (const bus of transit.hubBuses) {
+        const isSel = bus.id === opts.selectedEntityId;
+        if (!isSel && this.camera.zoom < 0.62) continue;
+        const sp = this.worldToScreen(bus.x, bus.y);
+        const label = `${bus.routeNo} → ${bus.terminus}`;
+        tryPill(
+          sp.x,
+          sp.y - 16,
+          label,
+          isSel ? 'rgba(14, 165, 233, 0.94)' : bus.color,
+          'rgba(255,255,255,0.22)',
+          '#FFFFFF',
+        );
+      }
     }
 
     // 4. Metro train tags when visible & selected or zoomed in
@@ -2162,7 +2170,7 @@ export class HongqiaoRenderer {
       tryPill(sp.x, sp.y, lm.label, palette.pillBg, palette.pillBorder, palette.labelText);
     }
 
-    if (this.camera.zoom > 0.36) {
+    if (opts.showRoads && this.camera.zoom > 0.36) {
       for (const hub of BUS_HUBS) {
         const sp = this.worldToScreen(hub.pos.x, hub.pos.y);
         tryPill(sp.x, sp.y - 18, `🚌 ${hub.shortLabel}`, palette.pillBg, hub.color, palette.labelText);
@@ -2170,7 +2178,7 @@ export class HongqiaoRenderer {
     }
 
     // 6. Road network name badges
-    if (this.camera.zoom >= 0.42) {
+    if (opts.showRoads && this.camera.zoom >= 0.42) {
       for (const rl of OSM_ROAD_LABELS) {
         const sp = this.worldToScreen(rl.pos.x, rl.pos.y);
         tryPill(

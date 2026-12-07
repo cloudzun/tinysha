@@ -6,8 +6,16 @@ import {
   splitTrainCodes,
   type AohTrainLite,
 } from '../data/hsrTrains';
-import { getMetroStationBoard, type MetroDirectionDeparture } from '../data/metroSchedule';
-import { getBusBoardRows, type BusHubId } from '../data/busSchedule';
+import {
+  getActiveMetroScheduledTrips,
+  getMetroStationBoard,
+  type MetroDirectionDeparture,
+} from '../data/metroSchedule';
+import {
+  getActiveBusScheduledTrips,
+  getBusBoardRows,
+  type BusHubId,
+} from '../data/busSchedule';
 import type { AircraftState } from '../data/provider';
 import {
   BUS_HUBS,
@@ -239,6 +247,18 @@ interface ActiveTrafficRoute {
   oneway: boolean;
 }
 
+const METRO_LINE_LENGTHS: Record<string, number> = Object.fromEntries(
+  METRO_LINES.map((line) => {
+    let len = 0;
+    for (let i = 0; i < line.path.length - 1; i++) {
+      len += Math.hypot(line.path[i + 1].x - line.path[i].x, line.path[i + 1].y - line.path[i].y);
+    }
+    return [line.id, Math.max(400, len)];
+  }),
+);
+
+const CAR_COLORS = ['#F8FAFC', '#CBD5E1', '#1E293B', '#2DD4BF', '#FACC15', '#38BDF8'];
+
 const ACTIVE_TRAFFIC_ROUTES: ActiveTrafficRoute[] = (
   OSM_TRAFFIC_ROUTES.length > 0
     ? OSM_TRAFFIC_ROUTES.map((r) => ({
@@ -316,6 +336,9 @@ export class HongqiaoTransitSimulator {
   private hsrCatalogCursor = 0;
   private boardSyncAccumSec = 0;
   private simNowDate: Date | null = null;
+  private dispatchedMetroTrips: MetroTrain[] = [];
+  private dispatchedBusTrips: HubBus[] = [];
+  private manualDispatchSeq = 1;
 
   private currentNowDate(): Date {
     return this.simNowDate ?? new Date();
@@ -323,9 +346,11 @@ export class HongqiaoTransitSimulator {
 
   public syncToSimTime(nowDate: Date | null, reseedHsr = false): void {
     this.simNowDate = nowDate;
+    this.dispatchedMetroTrips = [];
+    this.dispatchedBusTrips = [];
     const effective = this.currentNowDate();
-    this.syncMetroBoard(effective);
-    this.syncBusBoard(effective);
+    this.syncScheduledMetro(effective);
+    this.syncScheduledBuses(effective);
     if (reseedHsr && this.hsrCatalog.length > 0) {
       this.applyHsrTimetable(this.hsrCatalog, effective);
     }
@@ -333,8 +358,9 @@ export class HongqiaoTransitSimulator {
 
   constructor() {
     this.applyHsrTimetable(FALLBACK_AOH_TRAINS);
-    this.seedMetro();
-    this.seedHubBuses();
+    const now = this.currentNowDate();
+    this.syncScheduledMetro(now);
+    this.syncScheduledBuses(now);
     this.seedRoads();
     this.seedTaxiQueue();
     this.seedGroundService();
@@ -523,109 +549,181 @@ export class HongqiaoTransitSimulator {
     }
   }
 
-  private seedMetro(): void {
-    const board = getMetroStationBoard(new Date());
-    for (const line of METRO_LINES) {
+  private syncScheduledMetro(nowDate: Date = this.currentNowDate(), dtSec = 0): void {
+    const trips = getActiveMetroScheduledTrips(nowDate, METRO_LINE_LENGTHS);
+    const nextList: MetroTrain[] = [];
+
+    for (const trip of trips) {
+      const line = METRO_LINES.find((l) => l.id === trip.lineId);
+      if (!line) continue;
       const stock = this.metroRollingStock(line.id);
-      for (const dir of [1, -1] as const) {
-        const p = Math.random();
-        const s = samplePolyline(line.path, p);
-        const info = this.resolveMetroBoardMatch(board, line.id, dir);
-        this.metroTrains.push({
-          id: `metro-${line.id}-${dir}`,
-          lineId: line.id,
-          lineName: line.name,
-          color: line.color,
-          carCount: stock.carCount,
-          trainTypeLabel: stock.trainTypeLabel,
-          isSuburbanEmu: stock.isSuburbanEmu,
-          progress: p,
-          direction: dir,
-          speed: line.isAirportLink ? 0.042 : 0.028,
-          x: s.x,
-          y: s.y,
-          heading: dir === 1 ? s.heading : (s.heading + 180) % 360,
-          terminus: info?.terminus ?? line.name,
-          nextMin: info?.nextMin ?? null,
-          statusZh: info?.statusZh ?? '运营中',
-        });
-      }
-    }
-  }
-
-  private syncMetroBoard(nowDate: Date = this.currentNowDate()): void {
-    const board = getMetroStationBoard(nowDate);
-    for (const m of this.metroTrains) {
-      const baseSpeed = m.isSuburbanEmu ? 0.042 : 0.028;
-      const info = this.resolveMetroBoardMatch(board, m.lineId, m.direction);
-      if (info) {
-        m.terminus = info.terminus;
-        m.nextMin = info.nextMin;
-        m.statusZh = info.statusZh;
-        m.speed = info.operating ? baseSpeed * (info.headwayMin <= 5 ? 1.18 : 1.0) : 0.008;
-      }
-    }
-  }
-
-  private seedHubBuses(): void {
-    const rows = getBusBoardRows(this.currentNowDate());
-    this.hubBuses = rows.map((row, idx) => {
-      const roadIdx = pickRoadIdxForHub(row.hubId, idx);
-      const corridor = BUS_CORRIDORS[roadIdx];
-      const dir: 1 | -1 = idx % 2 === 0 ? 1 : -1;
-      const progress = row.operating ? ((idx * 0.17 + 0.08) % 0.92) + 0.04 : 0.02;
-      const s = samplePolyline(corridor, progress);
-      return {
-        id: row.id,
-        routeNo: row.routeNo,
-        hubId: row.hubId,
-        hubName: row.hubName,
-        bayLabel: row.bayLabel,
-        terminus: row.terminus,
-        fare: row.fare,
-        isNight: row.isNight,
-        isAirportExpress: row.isAirportExpress,
-        color: row.color,
-        nextMin: row.nextMin,
-        statusZh: row.statusZh,
-        roadIdx,
-        progress,
-        dir,
-        speed: (row.isAirportExpress ? 17.5 : 12.5) / BUS_CORRIDOR_LENGTHS[roadIdx],
+      const s = samplePolyline(line.path, trip.progress);
+      nextList.push({
+        id: trip.tripKey,
+        lineId: line.id,
+        lineName: line.name,
+        color: line.color,
+        carCount: stock.carCount,
+        trainTypeLabel: stock.trainTypeLabel,
+        isSuburbanEmu: stock.isSuburbanEmu,
+        progress: trip.progress,
+        direction: trip.direction,
+        speed: trip.isDwelling ? 0 : (line.isAirportLink ? 32 : 20) / (METRO_LINE_LENGTHS[line.id] ?? 3200),
         x: s.x,
         y: s.y,
-        heading: dir === 1 ? s.heading : (s.heading + 180) % 360,
-      };
-    });
+        heading: trip.direction === 1 ? s.heading : (s.heading + 180) % 360,
+        terminus: trip.terminus,
+        nextMin: trip.nextMin,
+        statusZh: trip.statusZh,
+      });
+    }
+
+    // Advance one-shot manually dispatched metro trains & despawn cleanly at exit boundary
+    const survivingDispatched: MetroTrain[] = [];
+    for (const m of this.dispatchedMetroTrips) {
+      m.progress += m.direction * m.speed * dtSec;
+      if (m.progress < -0.01 || m.progress > 1.01) continue;
+      const line = METRO_LINES.find((l) => l.id === m.lineId);
+      if (!line) continue;
+      const s = samplePolyline(line.path, m.progress);
+      m.x = s.x;
+      m.y = s.y;
+      m.heading = m.direction === 1 ? s.heading : (s.heading + 180) % 360;
+      survivingDispatched.push(m);
+      nextList.push(m);
+    }
+    this.dispatchedMetroTrips = survivingDispatched;
+    this.metroTrains = nextList;
   }
 
-  private syncBusBoard(nowDate: Date = this.currentNowDate()): void {
-    const rows = getBusBoardRows(nowDate);
-    const byId = new Map(rows.map((r) => [r.id, r]));
-    for (const bus of this.hubBuses) {
-      const row = byId.get(bus.id);
-      if (row) {
-        bus.nextMin = row.nextMin;
-        bus.statusZh = row.statusZh;
-      }
+  private syncScheduledBuses(nowDate: Date = this.currentNowDate(), dtSec = 0): void {
+    const trips = getActiveBusScheduledTrips(nowDate, BUS_CORRIDOR_LENGTHS, pickRoadIdxForHub);
+    const nextList: HubBus[] = [];
+
+    for (const trip of trips) {
+      const corridor = BUS_CORRIDORS[trip.roadIdx];
+      if (!corridor) continue;
+      const s = samplePolyline(corridor, trip.progress);
+      const rad = (s.heading * Math.PI) / 180;
+      const laneOffset = trip.dir * 2.2;
+      nextList.push({
+        id: trip.tripKey,
+        routeNo: trip.routeNo,
+        hubId: trip.hubId,
+        hubName: trip.hubName,
+        bayLabel: trip.bayLabel,
+        terminus: trip.terminus,
+        fare: trip.fare,
+        isNight: trip.isNight,
+        isAirportExpress: trip.isAirportExpress,
+        color: trip.color,
+        nextMin: trip.nextMin,
+        statusZh: trip.statusZh,
+        roadIdx: trip.roadIdx,
+        progress: trip.progress,
+        dir: trip.dir,
+        speed: (trip.isAirportExpress ? 17.5 : 12.5) / BUS_CORRIDOR_LENGTHS[trip.roadIdx],
+        x: s.x + Math.cos(rad) * laneOffset,
+        y: s.y - Math.sin(rad) * laneOffset,
+        heading: trip.dir === 1 ? s.heading : (s.heading + 180) % 360,
+      });
     }
+
+    // Advance one-shot manually dispatched buses & despawn cleanly at exit boundary
+    const survivingDispatched: HubBus[] = [];
+    for (const b of this.dispatchedBusTrips) {
+      b.progress += b.dir * b.speed * dtSec;
+      if (b.progress < -0.01 || b.progress > 1.01) continue;
+      const corridor = BUS_CORRIDORS[b.roadIdx];
+      if (!corridor) continue;
+      const s = samplePolyline(corridor, b.progress);
+      const rad = (s.heading * Math.PI) / 180;
+      const laneOffset = b.dir * 2.2;
+      b.x = s.x + Math.cos(rad) * laneOffset;
+      b.y = s.y - Math.sin(rad) * laneOffset;
+      b.heading = b.dir === 1 ? s.heading : (s.heading + 180) % 360;
+      survivingDispatched.push(b);
+      nextList.push(b);
+    }
+    this.dispatchedBusTrips = survivingDispatched;
+    this.hubBuses = nextList;
   }
 
   public focusMetroLine(lineId: string): MetroTrain | null {
     const candidates = this.metroTrains.filter((m) => m.lineId === lineId);
-    if (candidates.length === 0) return null;
-    return candidates.find((m) => m.direction === 1) ?? candidates[0];
+    if (candidates.length > 0) {
+      return candidates.find((m) => m.direction === 1) ?? candidates[0];
+    }
+    const line = METRO_LINES.find((l) => l.id === lineId);
+    if (!line) return null;
+    const stock = this.metroRollingStock(line.id);
+    const board = getMetroStationBoard(this.currentNowDate());
+    const info = this.resolveMetroBoardMatch(board, line.id, 1);
+    const p = 0.08;
+    const s = samplePolyline(line.path, p);
+    const spawned: MetroTrain = {
+      id: `metro-disp-${line.id}-${this.manualDispatchSeq++}`,
+      lineId: line.id,
+      lineName: line.name,
+      color: line.color,
+      carCount: stock.carCount,
+      trainTypeLabel: stock.trainTypeLabel,
+      isSuburbanEmu: stock.isSuburbanEmu,
+      progress: p,
+      direction: 1,
+      speed: (line.isAirportLink ? 32 : 20) / (METRO_LINE_LENGTHS[line.id] ?? 3200),
+      x: s.x,
+      y: s.y,
+      heading: s.heading,
+      terminus: info?.terminus ?? line.name,
+      nextMin: info?.nextMin ?? null,
+      statusZh: info?.operating ? info.statusZh : '加班区间/临时调度',
+    };
+    this.dispatchedMetroTrips.push(spawned);
+    this.metroTrains.push(spawned);
+    return spawned;
   }
 
   public focusBusRoute(routeId: string): HubBus | null {
-    return (
-      this.hubBuses.find((b) => b.id === routeId || b.routeNo === routeId) ??
-      null
-    );
+    const existing = this.hubBuses.find((b) => b.id === routeId || b.routeNo === routeId);
+    if (existing) return existing;
+
+    const rows = getBusBoardRows(this.currentNowDate());
+    const rowIdx = rows.findIndex((r) => r.id === routeId || r.routeNo === routeId);
+    if (rowIdx < 0) return null;
+    const row = rows[rowIdx];
+    const roadIdx = pickRoadIdxForHub(row.hubId, rowIdx);
+    const corridor = BUS_CORRIDORS[roadIdx];
+    const p = 0.02;
+    const s = samplePolyline(corridor, p);
+    const rad = (s.heading * Math.PI) / 180;
+    const spawned: HubBus = {
+      id: `bus-disp-${row.id}-${this.manualDispatchSeq++}`,
+      routeNo: row.routeNo,
+      hubId: row.hubId,
+      hubName: row.hubName,
+      bayLabel: row.bayLabel,
+      terminus: row.terminus,
+      fare: row.fare,
+      isNight: row.isNight,
+      isAirportExpress: row.isAirportExpress,
+      color: row.color,
+      nextMin: row.nextMin,
+      statusZh: row.operating ? `发往 ${row.terminus}` : '机动调度发车',
+      roadIdx,
+      progress: p,
+      dir: 1,
+      speed: (row.isAirportExpress ? 17.5 : 12.5) / BUS_CORRIDOR_LENGTHS[roadIdx],
+      x: s.x + Math.cos(rad) * 2.2,
+      y: s.y - Math.sin(rad) * 2.2,
+      heading: s.heading,
+    };
+    this.dispatchedBusTrips.push(spawned);
+    this.hubBuses.push(spawned);
+    return spawned;
   }
 
   private seedRoads(): void {
-    const carColors = ['#F8FAFC', '#CBD5E1', '#1E293B', '#2DD4BF', '#FACC15', '#38BDF8'];
     for (let rIdx = 0; rIdx < ACTIVE_TRAFFIC_ROUTES.length; rIdx++) {
       const route = ACTIVE_TRAFFIC_ROUTES[rIdx];
       const count = Math.max(2, Math.min(6, Math.round(route.lengthM / 900) + (route.elevated ? 1 : 0)));
@@ -642,7 +740,7 @@ export class HongqiaoTransitSimulator {
           progress: p,
           laneSign,
           speed: speedMs / route.lengthM,
-          color: carColors[Math.floor(Math.random() * carColors.length)],
+          color: CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)],
           x: s.x,
           y: s.y,
           heading: laneSign === 1 ? s.heading : (s.heading + 180) % 360,
@@ -754,9 +852,6 @@ export class HongqiaoTransitSimulator {
     this.boardSyncAccumSec += dt;
     if (this.boardSyncAccumSec >= 5) {
       this.boardSyncAccumSec = 0;
-      const effective = this.currentNowDate();
-      this.syncMetroBoard(effective);
-      this.syncBusBoard(effective);
     }
 
     // 1. Update HSR trains (station platform canopy center lies around progress 0.54)
@@ -803,24 +898,10 @@ export class HongqiaoTransitSimulator {
       train.heading = train.direction === 'SOUTH' ? sampled.heading : (sampled.heading + 180) % 360;
     }
 
-    // 2. Update Metro & Airport Link trains
-    for (const m of this.metroTrains) {
-      const line = METRO_LINES.find((l) => l.id === m.lineId)!;
-      m.progress += m.direction * m.speed * dt;
-      if (m.progress > 1) {
-        m.progress = 1;
-        m.direction = -1;
-      } else if (m.progress < 0) {
-        m.progress = 0;
-        m.direction = 1;
-      }
-      const s = samplePolyline(line.path, m.progress);
-      m.x = s.x;
-      m.y = s.y;
-      m.heading = m.direction === 1 ? s.heading : (s.heading + 180) % 360;
-    }
+    // 2. Schedule-driven Metro & Airport Link trains + despawn cleanly at exit boundary
+    this.syncScheduledMetro(this.currentNowDate(), dt);
 
-    // 3. Traffic light cycle & Highway traffic
+    // 3. Traffic light cycle & Highway traffic (despawn at exit boundary & spawn fresh vehicle at entrance)
     this.lightTimerSec = (this.lightTimerSec + dt) % 14;
     this.trafficLightPhase =
       this.lightTimerSec < 7
@@ -842,8 +923,18 @@ export class HongqiaoTransitSimulator {
       }
       if (!paused) {
         car.progress += car.laneSign * car.speed * dt;
-        if (car.progress > 1) car.progress = 0;
-        if (car.progress < 0) car.progress = 1;
+        if (car.progress > 1) {
+          // Despawn at exit boundary and spawn a fresh vehicle at the opposite entrance
+          car.progress = 0;
+          car.color = CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)];
+          const baseMs = route.elevated ? 20 : 12.5;
+          car.speed = (baseMs + Math.random() * (route.elevated ? 6 : 4)) / route.lengthM;
+        } else if (car.progress < 0) {
+          car.progress = 1;
+          car.color = CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)];
+          const baseMs = route.elevated ? 20 : 12.5;
+          car.speed = (baseMs + Math.random() * (route.elevated ? 6 : 4)) / route.lengthM;
+        }
       }
       const s = samplePolyline(route.points, car.progress);
       const rad = (s.heading * Math.PI) / 180;
@@ -855,43 +946,8 @@ export class HongqiaoTransitSimulator {
       car.heading = car.laneSign === 1 ? s.heading : (s.heading + 180) % 360;
     }
 
-    // 3a. Update Hub Buses along real OSM road corridors
-    for (const bus of this.hubBuses) {
-      const corridor = BUS_CORRIDORS[bus.roadIdx];
-      let paused = false;
-      if (bus.nextMin === null) {
-        // Non-operating route (e.g., night line during day) waits neatly at its hub bay
-        bus.progress = 0.02;
-        paused = true;
-      } else if (this.trafficLightPhase !== 'NS_GREEN') {
-        for (const tl of TRAFFIC_LIGHTS) {
-          if (Math.hypot(bus.x - tl.x, bus.y - tl.y) < 42) {
-            paused = true;
-            break;
-          }
-        }
-      }
-
-      if (!paused) {
-        bus.progress += bus.dir * bus.speed * dt;
-        if (bus.progress >= 1) {
-          bus.progress = 1;
-          bus.dir = -1;
-        } else if (bus.progress <= 0) {
-          bus.progress = 0;
-          bus.dir = 1;
-        }
-      }
-
-      const s = samplePolyline(corridor, bus.progress);
-      const rad = (s.heading * Math.PI) / 180;
-      const rightX = Math.cos(rad);
-      const rightY = -Math.sin(rad);
-      const laneOffset = bus.dir * 2.2;
-      bus.x = s.x + rightX * laneOffset;
-      bus.y = s.y + rightY * laneOffset;
-      bus.heading = bus.dir === 1 ? s.heading : (s.heading + 180) % 360;
-    }
+    // 3a. Schedule-driven Hub Buses along real OSM corridors (despawn at exit boundary, never bounce)
+    this.syncScheduledBuses(this.currentNowDate(), dt);
 
     // 3b. Ground service vehicles linked to real PARKED aircraft (shuttle buses, fuel trucks, baggage carts)
     const acById = new Map(aircraft.map((a) => [a.id, a]));
