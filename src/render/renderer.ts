@@ -1812,9 +1812,12 @@ export class HongqiaoRenderer {
       tryPill(sp.x, sp.y - 20, tag, bg, palette.pillBorder, fg);
     }
 
-    // 2. HSR train tags
+    // 2. HSR train tags (selected train gets collision priority)
     if (this.camera.zoom > 0.42 || opts.selectedEntityId) {
-      for (const tr of transit.hsrTrains) {
+      const hsrOrder = [...transit.hsrTrains].sort((a, b) =>
+        a.id === opts.selectedEntityId ? -1 : b.id === opts.selectedEntityId ? 1 : 0,
+      );
+      for (const tr of hsrOrder) {
         const isSel = tr.id === opts.selectedEntityId;
         if (!isSel && (this.camera.zoom <= 0.42 || (this.camera.zoom < 0.55 && tr.status === 'BOARDING'))) {
           continue;

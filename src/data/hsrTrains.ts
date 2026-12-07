@@ -416,6 +416,93 @@ function buildFallbackSnapshot(): AohTimetableSnapshot {
   };
 }
 
+export function compareTrainCodes(a: string, b: string): number {
+  const ma = /^([A-Z]+)(\d+)(.*)$/i.exec(a.trim());
+  const mb = /^([A-Z]+)(\d+)(.*)$/i.exec(b.trim());
+  if (ma && mb) {
+    const pCmp = ma[1].toUpperCase().localeCompare(mb[1].toUpperCase());
+    if (pCmp !== 0) return pCmp;
+    const nCmp = Number(ma[2]) - Number(mb[2]);
+    if (nCmp !== 0) return nCmp;
+    return ma[3].localeCompare(mb[3]);
+  }
+  return a.localeCompare(b);
+}
+
+export function splitTrainCodes(trainCode: string): string[] {
+  return trainCode
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export function matchesTrainCode(trainCode: string, query: string): boolean {
+  const q = query.trim().toUpperCase();
+  if (!q) return false;
+  if (trainCode.trim().toUpperCase() === q) return true;
+  return splitTrainCodes(trainCode).some((part) => part.toUpperCase() === q);
+}
+
+export function dedupeAohTrains(trains: AohTrainLite[]): AohTrainLite[] {
+  const groups = new Map<string, AohTrainLite[]>();
+  for (const t of trains) {
+    const key = [
+      t.startStation,
+      t.endStation,
+      t.role,
+      t.aohArriveMin ?? '',
+      t.aohDepartMin ?? '',
+      t.prevStation ?? '',
+      t.nextStation ?? '',
+    ].join('|');
+    let list = groups.get(key);
+    if (!list) {
+      list = [];
+      groups.set(key, list);
+    }
+    list.push(t);
+  }
+
+  const merged: AohTrainLite[] = [];
+  for (const group of groups.values()) {
+    if (group.length === 1) {
+      merged.push(group[0]);
+      continue;
+    }
+
+    const codeSet = new Set<string>();
+    for (const item of group) {
+      for (const part of splitTrainCodes(item.trainCode)) {
+        codeSet.add(part);
+      }
+    }
+    const mergedCode = Array.from(codeSet).sort(compareTrainCodes).join('/');
+    const ranked = [...group].sort((a, b) => {
+      const score = (x: AohTrainLite): number =>
+        (x.emuNos.length > 0 ? 50 : 0) + (x.carCount === 16 ? 10 : 0);
+      const diff = score(b) - score(a);
+      return diff !== 0 ? diff : compareTrainCodes(a.trainCode, b.trainCode);
+    });
+    const best = ranked[0];
+    const withEmu = best.emuNos.length > 0 ? best : ranked.find((x) => x.emuNos.length > 0);
+    merged.push({
+      ...best,
+      trainCode: mergedCode,
+      emuModel: withEmu ? withEmu.emuModel : best.emuModel,
+      carCount: withEmu ? withEmu.carCount : best.carCount,
+      emuNos: withEmu ? [...withEmu.emuNos] : [...best.emuNos],
+    });
+  }
+
+  merged.sort((a, b) => {
+    const minA = a.aohDepartMin ?? a.aohArriveMin ?? 0;
+    const minB = b.aohDepartMin ?? b.aohArriveMin ?? 0;
+    if (minA !== minB) return minA - minB;
+    return compareTrainCodes(a.trainCode, b.trainCode);
+  });
+  return merged;
+}
+
 export async function fetchAohTimetable(): Promise<AohTimetableSnapshot> {
   try {
     const res = await fetch('./data/sample-aoh-trains-lite.json');
@@ -443,12 +530,13 @@ export async function fetchAohTimetable(): Promise<AohTimetableSnapshot> {
     const validTrains = rawTrains.filter(isValidTrainLite);
     if (validTrains.length === 0) return buildFallbackSnapshot();
 
+    const deduped = dedupeAohTrains(validTrains);
     return {
       date,
       stationCode,
       stationName,
-      totalCount: validTrains.length,
-      trains: validTrains,
+      totalCount: deduped.length,
+      trains: deduped,
     };
   } catch {
     return buildFallbackSnapshot();

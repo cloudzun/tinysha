@@ -2,6 +2,8 @@ import {
   FALLBACK_AOH_TRAINS,
   formatMinHHMM,
   getShanghaiMinutesOfDay,
+  matchesTrainCode,
+  splitTrainCodes,
   type AohTrainLite,
 } from '../data/hsrTrains';
 import { getMetroStationBoard, type MetroDirectionDeparture } from '../data/metroSchedule';
@@ -329,10 +331,10 @@ export class HongqiaoTransitSimulator {
   }
 
   public dispatchHsrTrain(trainCode: string): HsrTrain | null {
-    const existing = this.hsrTrains.find((t) => t.trainNo === trainCode);
+    const existing = this.hsrTrains.find((t) => matchesTrainCode(t.trainNo, trainCode));
     if (existing) return existing;
 
-    const idx = this.hsrCatalog.findIndex((t) => t.trainCode === trainCode);
+    const idx = this.hsrCatalog.findIndex((t) => matchesTrainCode(t.trainCode, trainCode));
     if (idx < 0) return null;
 
     const rec = this.hsrCatalog[idx];
@@ -395,12 +397,19 @@ export class HongqiaoTransitSimulator {
 
   private nextCatalogTrainForRespawn(): { rec: AohTrainLite; idx: number } {
     const nowMin = getShanghaiMinutesOfDay(new Date());
-    const activeNos = new Set(this.hsrTrains.map((t) => t.trainNo));
+    const activeTokens = new Set<string>();
+    for (const t of this.hsrTrains) {
+      for (const token of splitTrainCodes(t.trainNo)) {
+        activeTokens.add(token.toUpperCase());
+      }
+    }
     const len = this.hsrCatalog.length;
     for (let k = 0; k < len; k++) {
       const idx = (this.hsrCatalogCursor + k) % len;
       const rec = this.hsrCatalog[idx];
-      if (activeNos.has(rec.trainCode)) continue;
+      if (splitTrainCodes(rec.trainCode).some((token) => activeTokens.has(token.toUpperCase()))) {
+        continue;
+      }
       const refMin = rec.aohDepartMin ?? rec.aohArriveMin ?? nowMin;
       if (Math.abs(wrappedMinuteDiff(refMin, nowMin)) <= 120 || k > len - 15) {
         this.hsrCatalogCursor = (idx + 1) % len;

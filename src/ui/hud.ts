@@ -796,11 +796,12 @@ export class TinyShaHud {
               ? `到 ${r.arrivalStr}`
               : `发 ${r.departStr}`;
 
+        const isDualCode = r.trainCode.includes('/');
         return `
           <tr class="fids-row" data-train-code="${r.trainCode}">
-            <td class="mono" style="font-weight:700;">
-              ${r.trainCode}${carBadge}
-              <div class="muted" style="font-size:10px;">${r.trainClass}</div>
+            <td class="mono" style="font-weight:700;white-space:nowrap;">
+              <span>${r.trainCode}</span>${carBadge}
+              <div class="muted" style="font-size:10px;">${r.trainClass}${isDualCode ? ' · 跨线双车次' : ''}</div>
             </td>
             <td class="mono">
               ${r.emuModel}
@@ -1297,6 +1298,8 @@ export class TinyShaHud {
       if (tr.prevStation) subStationParts.push(`前站 ${tr.prevStation}`);
       if (tr.nextStation) subStationParts.push(`下站 ${tr.nextStation}`);
 
+      const dualBadge = tr.trainNo.includes('/') ? '<span class="badge badge-taxi">双车次</span>' : '';
+
       this.inspectorContainerEl.innerHTML = `
         <div class="card">
           <div class="card-header">
@@ -1304,6 +1307,7 @@ export class TinyShaHud {
               <span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${livery.stripe};border:1px solid ${livery.nose};"></span>
               <span class="badge badge-hsr">${emuLabel}</span>
               <span class="badge ${tr.carCount === 16 ? 'badge-c919' : 'badge-taxi'}">${tr.carCount}编组</span>
+              ${dualBadge}
               <span>${tr.trainNo} 次</span>
             </div>
             <div style="display:flex;gap:4px;">
