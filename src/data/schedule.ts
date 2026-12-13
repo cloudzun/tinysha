@@ -46,6 +46,8 @@ export interface FidsFlightRow {
   delayReason?: string;
   isRemoteBridge?: boolean;
   genericModel?: string;
+  myFlownCount?: number;
+  myLastFlownDate?: string;
 }
 
 export const HONGQIAO_SCHEDULE: ScheduledFlightSeed[] = [

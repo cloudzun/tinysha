@@ -6,9 +6,7 @@ import {
   OSM_BUILDINGS,
   OSM_ROADS,
   RUNWAYS,
-  TRANSFER_CORRIDORS,
 } from '../world/hongqiaoMap';
-import type { ActiveTransferOverlay } from './pathOverlay';
 
 export interface MinimapViewportBounds {
   minX: number;
@@ -24,12 +22,6 @@ const WORLD_MAX_Y = 1950;
 const WORLD_W = WORLD_MAX_X - WORLD_MIN_X;
 const WORLD_H = WORLD_MAX_Y - WORLD_MIN_Y;
 
-const TRANSFER_RISK_COLORS: Record<ActiveTransferOverlay['riskLevel'], string> = {
-  GREEN: '#22C55E',
-  AMBER: '#F59E0B',
-  ROSE: '#F43F5E',
-};
-
 export class HongqiaoMinimapRenderer {
   public render(
     canvas: HTMLCanvasElement,
@@ -39,9 +31,7 @@ export class HongqiaoMinimapRenderer {
     opts: {
       showMetro: boolean;
       showRoads: boolean;
-      showTransfers: boolean;
       selectedEntityId: string | null;
-      activeTransfer?: ActiveTransferOverlay | null;
     },
   ): void {
     const ctx = canvas.getContext('2d');
@@ -160,68 +150,6 @@ export class HongqiaoMinimapRenderer {
       ctx.globalAlpha = 1;
     }
 
-    // Transfer corridors
-    if (opts.showTransfers) {
-      ctx.lineWidth = 1.4;
-      for (const corr of TRANSFER_CORRIDORS) {
-        ctx.strokeStyle = corr.color;
-        ctx.beginPath();
-        corr.points.forEach((pt, idx) => {
-          const p = toPx(pt.x, pt.y);
-          if (idx === 0) ctx.moveTo(p.x, p.y);
-          else ctx.lineTo(p.x, p.y);
-        });
-        ctx.stroke();
-      }
-    }
-
-    // Active air-rail transfer glowing polyline
-    const trOverlay = opts.activeTransfer;
-    if (trOverlay && trOverlay.points.length >= 2) {
-      const trColor = TRANSFER_RISK_COLORS[trOverlay.riskLevel] ?? trOverlay.color;
-      ctx.save();
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-
-      // Soft luminous outer glow
-      ctx.strokeStyle = trColor;
-      ctx.globalAlpha = 0.38;
-      ctx.lineWidth = 4.6;
-      ctx.beginPath();
-      trOverlay.points.forEach((pt, idx) => {
-        const p = toPx(pt.x, pt.y);
-        if (idx === 0) ctx.moveTo(p.x, p.y);
-        else ctx.lineTo(p.x, p.y);
-      });
-      ctx.stroke();
-
-      // Bright core path
-      ctx.globalAlpha = 1;
-      ctx.lineWidth = 1.9;
-      ctx.beginPath();
-      trOverlay.points.forEach((pt, idx) => {
-        const p = toPx(pt.x, pt.y);
-        if (idx === 0) ctx.moveTo(p.x, p.y);
-        else ctx.lineTo(p.x, p.y);
-      });
-      ctx.stroke();
-
-      // Start & end markers
-      const startP = toPx(trOverlay.points[0].x, trOverlay.points[0].y);
-      const endPt = trOverlay.points[trOverlay.points.length - 1];
-      const endP = toPx(endPt.x, endPt.y);
-      for (const ep of [startP, endP]) {
-        ctx.fillStyle = '#FFFFFF';
-        ctx.strokeStyle = trColor;
-        ctx.lineWidth = 1.3;
-        ctx.beginPath();
-        ctx.arc(ep.x, ep.y, 2.3, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-
     // Live HSR dots
     for (const tr of transit.hsrTrains) {
       const p = toPx(tr.x, tr.y);
@@ -243,27 +171,17 @@ export class HongqiaoMinimapRenderer {
       }
     }
 
-    // Live Aircraft dots (GO_AROUND highlighted in vivid magenta #F43F5E)
+    // Live Aircraft dots
     for (const ac of aircraft) {
       const p = toPx(ac.x, ac.y);
       const isSelected = ac.id === opts.selectedEntityId;
-      const isGoAround = ac.phase === 'GO_AROUND';
-      if (isGoAround) {
-        ctx.strokeStyle = 'rgba(244, 63, 94, 0.6)';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, 4.6, 0, Math.PI * 2);
-        ctx.stroke();
-      }
       ctx.fillStyle = isSelected
         ? '#FACC15'
-        : isGoAround
-          ? '#F43F5E'
-          : ac.isC919Special
-            ? '#F59E0B'
-            : '#38BDF8';
+        : ac.isC919Special
+          ? '#F59E0B'
+          : '#38BDF8';
       ctx.beginPath();
-      ctx.arc(p.x, p.y, isSelected ? 3.2 : isGoAround ? 2.8 : 2.1, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, isSelected ? 3.2 : 2.1, 0, Math.PI * 2);
       ctx.fill();
     }
 

@@ -1,30 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  applyWeatherOverride,
-  computeFlowFromWind,
-  parseCondition,
-  type MetarData,
-} from '../src/data/metar';
-
-function createBaseMetar(overrides: Partial<MetarData> = {}): MetarData {
-  return {
-    source: 'live',
-    fetchedAt: '2026-12-07T04:00:00.000Z',
-    icaoId: 'ZSSS',
-    temp: 21,
-    dewp: 14,
-    wdir: 30,
-    wspdKt: 6,
-    wspdMps: 3,
-    visibLabel: '10km+',
-    altimHpa: 1016,
-    cover: 'CAVOK',
-    rawOb: 'METAR ZSSS 070400Z 03003MPS 340V080 CAVOK 21/14 Q1016 NOSIG',
-    condition: 'CLEAR',
-    recommendedFlow: 'NORTH_36',
-    ...overrides,
-  };
-}
+import { computeFlowFromWind, parseCondition } from '../src/data/metar';
 
 describe('parseCondition', () => {
   it('classifies clear CAVOK observations as CLEAR', () => {
@@ -81,7 +56,7 @@ describe('parseCondition', () => {
     ).toBe('STORM');
   });
 
-  it('ignores BECMG / TEMPO / RMK trend groups when main observation is clear (regression)', () => {
+  it('ignores BECMG / TEMPO / NOSIG / RMK trend groups when main observation is clear (regression)', () => {
     expect(
       parseCondition(
         'METAR ZSSS 060400Z 03003MPS CAVOK 24/16 Q1015 BECMG TL1110 TSRA',
@@ -91,6 +66,12 @@ describe('parseCondition', () => {
     expect(
       parseCondition(
         'METAR ZSSS 060400Z 03003MPS CAVOK 24/16 Q1015 TEMPO SHRA',
+        'CAVOK',
+      ),
+    ).toBe('CLEAR');
+    expect(
+      parseCondition(
+        'METAR ZSSS 060400Z 03003MPS CAVOK 24/16 Q1015 NOSIG TSRA',
         'CAVOK',
       ),
     ).toBe('CLEAR');
@@ -123,51 +104,5 @@ describe('computeFlowFromWind', () => {
     expect(computeFlowFromWind(-20)).toBe('NORTH_36');
     expect(computeFlowFromWind(Number.NaN)).toBe('NORTH_36');
     expect(computeFlowFromWind(Number.POSITIVE_INFINITY)).toBe('NORTH_36');
-  });
-});
-
-describe('applyWeatherOverride', () => {
-  it('returns base unchanged for LIVE override and handles null base', () => {
-    const base = createBaseMetar();
-    expect(applyWeatherOverride(base, 'LIVE')).toBe(base);
-    expect(applyWeatherOverride(null, 'STORM')).toBeNull();
-  });
-
-  it('overrides condition, visibLabel, cover, wind, and sandbox marker without mutating base', () => {
-    const base = createBaseMetar({ wspdMps: 4, wspdKt: 8 });
-    const snapshot = { ...base };
-
-    const storm = applyWeatherOverride(base, 'STORM')!;
-    expect(storm).not.toBe(base);
-    expect(storm.condition).toBe('STORM');
-    expect(storm.visibLabel).toBe('2.5 km');
-    expect(storm.cover).toBe('OVC');
-    expect(storm.wspdMps).toBeGreaterThanOrEqual(14);
-    expect(storm.wspdKt).toBeGreaterThanOrEqual(27);
-    expect(storm.rawOb).toMatch(/\[SANDBOX STORM\]$/);
-
-    const mist = applyWeatherOverride(base, 'MIST')!;
-    expect(mist.condition).toBe('MIST');
-    expect(mist.visibLabel).toBe('800 m');
-    expect(mist.cover).toBe('BKN');
-    expect(mist.wspdMps).toBeLessThanOrEqual(3);
-    expect(mist.rawOb).toMatch(/\[SANDBOX MIST\]$/);
-
-    const rain = applyWeatherOverride(base, 'RAIN')!;
-    expect(rain.condition).toBe('RAIN');
-    expect(rain.visibLabel).toBe('4.0 km');
-    expect(rain.cover).toBe('OVC');
-    expect(rain.wspdMps).toBeGreaterThanOrEqual(7);
-    expect(rain.rawOb).toMatch(/\[SANDBOX RAIN\]$/);
-
-    const clear = applyWeatherOverride(storm, 'CLEAR')!;
-    expect(clear.condition).toBe('CLEAR');
-    expect(clear.visibLabel).toBe('10km+');
-    expect(clear.cover).toBe('CAVOK');
-    expect(clear.rawOb).toMatch(/\[SANDBOX CLEAR\]$/);
-    expect(clear.rawOb).not.toContain('[SANDBOX STORM]');
-
-    // Base object must remain completely untouched
-    expect(base).toEqual(snapshot);
   });
 });

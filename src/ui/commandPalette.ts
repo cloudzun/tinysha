@@ -2,7 +2,7 @@ import { escapeAttr, escapeHtml } from './escapeHtml';
 
 export interface SearchItem {
   id: string;
-  kind: 'flight' | 'hsr' | 'metro' | 'bus' | 'metro_station' | 'bus_station' | 'egg' | 'preset';
+  kind: 'flight' | 'hsr' | 'metro' | 'bus' | 'metro_station' | 'bus_station' | 'preset';
   badge: string;
   badgeColor: string;
   title: string;
@@ -18,7 +18,6 @@ const KIND_LABELS: Record<SearchItem['kind'], string> = {
   bus: '公交',
   metro_station: '地铁站',
   bus_station: '公交枢纽',
-  egg: '彩蛋',
   preset: '视角',
 };
 
@@ -91,7 +90,7 @@ export class CommandPalette {
           <input
             class="cmd-input"
             type="text"
-            placeholder="搜索航班号、高铁车次、地铁/公交、机位、彩蛋或视角..."
+            placeholder="搜索航班号、高铁车次、地铁/公交、机位或视角..."
             autocomplete="off"
             spellcheck="false"
           />

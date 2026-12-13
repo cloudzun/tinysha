@@ -1,0 +1,65 @@
+name: Daily Refresh AOH HSR Timetable
+
+on:
+  schedule:
+    # 04:30 CST (Asia/Shanghai, UTC+8) every day
+    - cron: '30 20 * * *'
+  workflow_dispatch:
+    inputs:
+      date:
+        description: 'Target date (YYYY-MM-DD, leave empty for today CST)'
+        required: false
+        default: ''
+      skip_emu:
+        description: 'Skip rail.re EMU lookup'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh-hsr
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    name: Refresh 12306 AOH Timetable
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Refresh AOH timetable from 12306 & rail.re
+        env:
+          INPUT_DATE: ${{ inputs.date }}
+          INPUT_SKIP_EMU: ${{ inputs.skip_emu }}
+        run: |
+          ARGS=()
+          if [ -n "$INPUT_DATE" ]; then
+            ARGS+=("--date=$INPUT_DATE")
+          fi
+          if [ "$INPUT_SKIP_EMU" = "true" ]; then
+            ARGS+=("--skip-emu")
+          fi
+          node scripts/refresh-aoh-12306.mjs "${ARGS[@]}"
+
+      - name: Commit and push updated timetable
+        run: |
+          if git diff --quiet data/sample-aoh-trains-lite.json; then
+            echo "No timetable changes detected; skipping commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/sample-aoh-trains-lite.json
+          git commit -m "chore(data): daily refresh AOH HSR timetable from 12306"
+          git push

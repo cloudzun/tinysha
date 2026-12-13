@@ -6,10 +6,8 @@ export interface UserPreferences {
   timeMode: TimeOfDayMode;
   showMetro: boolean;
   showRoads: boolean;
-  showTransfers: boolean;
   showLabels: boolean;
   showWeatherFx: boolean;
-  discoveredEggs: string[];
 }
 
 export interface UrlViewState {
@@ -22,7 +20,6 @@ export interface UrlViewState {
   timeMode?: TimeOfDayMode;
   metro?: boolean;
   roads?: boolean;
-  transfers?: boolean;
   labels?: boolean;
 }
 
@@ -50,14 +47,8 @@ export function loadPreferences(): Partial<UserPreferences> {
     if (isValidTimeMode(obj.timeMode)) result.timeMode = obj.timeMode;
     if (typeof obj.showMetro === 'boolean') result.showMetro = obj.showMetro;
     if (typeof obj.showRoads === 'boolean') result.showRoads = obj.showRoads;
-    if (typeof obj.showTransfers === 'boolean') result.showTransfers = obj.showTransfers;
     if (typeof obj.showLabels === 'boolean') result.showLabels = obj.showLabels;
     if (typeof obj.showWeatherFx === 'boolean') result.showWeatherFx = obj.showWeatherFx;
-    if (Array.isArray(obj.discoveredEggs)) {
-      result.discoveredEggs = obj.discoveredEggs.filter(
-        (item): item is string => typeof item === 'string' && item.length > 0,
-      );
-    }
 
     return result;
   } catch {
@@ -171,9 +162,6 @@ export function readUrlState(): UrlViewState {
     const roads = parseBoolParam(params.get('roads'));
     if (roads !== undefined) state.roads = roads;
 
-    const transfers = parseBoolParam(params.get('transfers'));
-    if (transfers !== undefined) state.transfers = transfers;
-
     const labels = parseBoolParam(params.get('labels'));
     if (labels !== undefined) state.labels = labels;
 
@@ -219,9 +207,6 @@ function serializeUrlState(state: UrlViewState): string {
   }
   if (typeof state.roads === 'boolean') {
     params.set('roads', state.roads ? '1' : '0');
-  }
-  if (typeof state.transfers === 'boolean') {
-    params.set('transfers', state.transfers ? '1' : '0');
   }
   if (typeof state.labels === 'boolean') {
     params.set('labels', state.labels ? '1' : '0');

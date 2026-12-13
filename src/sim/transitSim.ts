@@ -394,14 +394,6 @@ export class HongqiaoTransitSimulator {
     this.syncScheduledBuses(this.currentNowDate(), 0);
   }
 
-  public getActiveServicesForAircraft(aircraftId: string): GroundServiceVehicle[] {
-    return this.groundVehicles.filter(
-      (gv) =>
-        gv.assignedAircraftId === aircraftId &&
-        (gv.serviceState === 'APPROACH' || gv.serviceState === 'SERVICING'),
-    );
-  }
-
   public getHourlyHsrHistogram(): { hour: number; count: number }[] {
     const buckets = Array.from({ length: 24 }, (_, hour) => ({ hour, count: 0 }));
     for (const rec of this.hsrCatalog) {

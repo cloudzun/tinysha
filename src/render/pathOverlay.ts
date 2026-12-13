@@ -14,26 +14,6 @@ import {
 } from '../world/hongqiaoMap';
 import type { WorldPalette } from './theme';
 
-export interface ActiveTransferOverlay {
-  id: string;
-  title: string;
-  routeSummary: string;
-  walkMin: number;
-  riskLevel: 'GREEN' | 'AMBER' | 'ROSE';
-  riskLabel: string;
-  color: string;
-  points: Point2D[];
-}
-
-/**
- * Safe extension of AircraftState so pathOverlay compiles cleanly both before and
- * after `plannedRoute` and `GO_AROUND` are added to `src/data/provider.ts`.
- */
-type ExtendedAircraft = AircraftState & {
-  plannedRoute?: Point2D[];
-  phase: AircraftState['phase'] | 'GO_AROUND';
-};
-
 const TAXI_GUIDANCE_PHASES = new Set<string>([
   'TAXI_IN',
   'TAXI_OUT',
@@ -41,12 +21,6 @@ const TAXI_GUIDANCE_PHASES = new Set<string>([
   'HOLD_SHORT',
   'LINEUP',
 ]);
-
-const RISK_COLORS: Record<ActiveTransferOverlay['riskLevel'], string> = {
-  GREEN: '#22C55E',
-  AMBER: '#F59E0B',
-  ROSE: '#F43F5E',
-};
 
 let cachedBusCorridors: Point2D[][] | null = null;
 let cachedBusCorridorKeyCount = -1;
@@ -355,78 +329,6 @@ function drawAircraftApproachGuide(
   drawPulsingTargetRing(ctx, touchdownPt, ilsColor, zoom, timeSec, 0.25);
 }
 
-function drawAircraftGoAroundGuide(
-  ctx: CanvasRenderingContext2D,
-  ac: AircraftState,
-  palette: WorldPalette,
-  zoom: number,
-  timeSec: number,
-): void {
-  const rad = (ac.heading * Math.PI) / 180;
-  // Compass heading (0=N, 90=E) in world space (+x East, +y North)
-  const ux = Math.sin(rad);
-  const uy = Math.cos(rad);
-  const px = -uy;
-  const py = ux;
-
-  const vectorLen = 1450;
-  const startPt: Point2D = { x: ac.x, y: ac.y };
-  const endPt: Point2D = { x: ac.x + ux * vectorLen, y: ac.y + uy * vectorLen };
-
-  const primaryColor = '#F43F5E';
-  const accentColor = '#F59E0B';
-
-  ctx.save();
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-
-  // Prominent amber-to-magenta climbout glow gradient
-  const grad = ctx.createLinearGradient(startPt.x, startPt.y, endPt.x, endPt.y);
-  grad.addColorStop(0, accentColor);
-  grad.addColorStop(0.55, '#EC4899');
-  grad.addColorStop(1, 'rgba(244, 63, 94, 0.15)');
-
-  ctx.strokeStyle = grad;
-  ctx.globalAlpha = palette.isDark ? 0.36 : 0.3;
-  ctx.lineWidth = worldSize(11, zoom, 10, 28);
-  ctx.beginPath();
-  ctx.moveTo(startPt.x, startPt.y);
-  ctx.lineTo(endPt.x, endPt.y);
-  ctx.stroke();
-
-  // Crisp animated go-around climbout dashes
-  ctx.strokeStyle = grad;
-  ctx.globalAlpha = 0.98;
-  ctx.lineWidth = worldSize(3.2, zoom, 2.8, 7.5);
-  ctx.setLineDash([worldSize(10, zoom, 12, 26), worldSize(7, zoom, 8, 18)]);
-  ctx.lineDashOffset = -timeSec * 56;
-  ctx.beginPath();
-  ctx.moveTo(startPt.x, startPt.y);
-  ctx.lineTo(endPt.x, endPt.y);
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  // Climbout directional chevrons pointing forward along go-around track
-  const chevSize = worldSize(7, zoom, 10, 24);
-  ctx.strokeStyle = accentColor;
-  ctx.lineWidth = worldSize(2.0, zoom, 1.8, 4.4);
-  ctx.globalAlpha = 0.9;
-  ctx.beginPath();
-  for (let d = 240; d <= 1200; d += 240) {
-    const cx = startPt.x + ux * d;
-    const cy = startPt.y + uy * d;
-    ctx.moveTo(cx - ux * chevSize + px * chevSize * 0.75, cy - uy * chevSize + py * chevSize * 0.75);
-    ctx.lineTo(cx, cy);
-    ctx.lineTo(cx - ux * chevSize - px * chevSize * 0.75, cy - uy * chevSize - py * chevSize * 0.75);
-  }
-  ctx.stroke();
-
-  ctx.restore();
-
-  // Pulsing warning beacon at aircraft position
-  drawPulsingTargetRing(ctx, startPt, primaryColor, zoom, timeSec, 0);
-}
-
 /**
  * Draw active path guidance for the currently selected entity (aircraft, HSR train,
  * metro train, or hub bus) in world coordinates (+x East, +y North).
@@ -443,16 +345,9 @@ export function drawSelectedEntityPath(
   if (!selectedId) return;
 
   // 1. Selected Aircraft
-  const ac = aircraft.find((a) => a.id === selectedId) as ExtendedAircraft | undefined;
+  const ac = aircraft.find((a) => a.id === selectedId);
   if (ac) {
-    const phase = ac.phase as string;
-
-    if (phase === 'GO_AROUND') {
-      drawAircraftGoAroundGuide(ctx, ac, palette, zoom, timeSec);
-      return;
-    }
-
-    if (phase === 'APPROACH') {
+    if (ac.phase === 'APPROACH') {
       drawAircraftApproachGuide(ctx, ac, palette, zoom, timeSec);
       return;
     }
@@ -461,14 +356,14 @@ export function drawSelectedEntityPath(
     if (
       plannedRoute &&
       plannedRoute.length >= 2 &&
-      TAXI_GUIDANCE_PHASES.has(phase)
+      TAXI_GUIDANCE_PHASES.has(ac.phase)
     ) {
       const first = plannedRoute[0];
       const distToFirst = Math.hypot(first.x - ac.x, first.y - ac.y);
       const pts: Point2D[] =
         distToFirst > 6 ? [{ x: ac.x, y: ac.y }, ...plannedRoute] : plannedRoute;
 
-      const isWaiting = phase === 'HOLD_SHORT' || ac.speedMs < 0.8;
+      const isWaiting = ac.phase === 'HOLD_SHORT' || ac.speedMs < 0.8;
       const color = isWaiting ? '#F59E0B' : '#38BDF8';
 
       drawGlowingDashedCorridor(
@@ -556,109 +451,4 @@ export function drawSelectedEntityPath(
       }
     }
   }
-}
-
-/**
- * Draw an active interactive air-rail transfer route with risk-level styling,
- * pulsing origin/destination beacons, and 3 looping glowing passenger dots
- * walking along the polyline at constant linear speed.
- */
-export function drawActiveTransferRoute(
-  ctx: CanvasRenderingContext2D,
-  overlay: ActiveTransferOverlay | null,
-  palette: WorldPalette,
-  zoom: number,
-  timeSec: number,
-): void {
-  if (!overlay || overlay.points.length < 2) return;
-
-  const routeColor = RISK_COLORS[overlay.riskLevel] ?? overlay.color;
-  const pts = overlay.points;
-
-  const haloW = worldSize(13, zoom, 14, 34);
-  const baseW = worldSize(4.4, zoom, 4.2, 10.5);
-  const dashW = worldSize(2.0, zoom, 1.8, 4.4);
-  const dashOn = worldSize(7, zoom, 8, 18);
-  const dashOff = worldSize(7, zoom, 8, 18);
-
-  ctx.save();
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-
-  // 1. High-contrast dark backdrop sleeve so the route reads cleanly over bright roofs & aprons
-  ctx.strokeStyle = palette.isDark
-    ? 'rgba(2, 6, 23, 0.72)'
-    : 'rgba(15, 23, 42, 0.42)';
-  ctx.lineWidth = baseW + worldSize(4.2, zoom, 4.0, 9.0);
-  tracePolyline(ctx, pts);
-  ctx.stroke();
-
-  // 2. Wide luminous outer aura in risk-level color
-  ctx.strokeStyle = routeColor;
-  ctx.globalAlpha = palette.isDark ? 0.36 : 0.28;
-  ctx.lineWidth = haloW;
-  tracePolyline(ctx, pts);
-  ctx.stroke();
-
-  // 3. Solid risk-colored route ribbon
-  ctx.strokeStyle = routeColor;
-  ctx.globalAlpha = 0.96;
-  ctx.lineWidth = baseW;
-  tracePolyline(ctx, pts);
-  ctx.stroke();
-
-  // 4. Crisp animated white directional walkway dashes
-  ctx.strokeStyle = '#FFFFFF';
-  ctx.globalAlpha = 0.92;
-  ctx.lineWidth = dashW;
-  ctx.setLineDash([dashOn, dashOff]);
-  ctx.lineDashOffset = -timeSec * 34;
-  tracePolyline(ctx, pts);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.globalAlpha = 1;
-
-  // 5. Pulsing Start & End nodes
-  const startPt = pts[0];
-  const endPt = pts[pts.length - 1];
-  drawPulsingTargetRing(ctx, startPt, routeColor, zoom, timeSec, 0);
-  drawPulsingTargetRing(ctx, endPt, routeColor, zoom, timeSec, 0.5);
-
-  // 6. Three looping glowing passenger dots walking at constant speed along the polyline
-  const { totalLen, segLens } = computePolylineMetrics(pts);
-  if (totalLen > 1) {
-    // Keep visual walking pace smooth across both short & long transfer corridors
-    const travelSpeedWorldPerSec = 95;
-    const cycleSec = Math.max(3.6, Math.min(9.0, totalLen / travelSpeedWorldPerSec));
-    const auraR = worldSize(7.5, zoom, 8, 19);
-    const coreR = worldSize(3.4, zoom, 3.6, 8.5);
-    const rimW = worldSize(1.4, zoom, 1.3, 3.2);
-
-    for (let k = 0; k < 3; k++) {
-      const progress = (((timeSec / cycleSec) + k / 3) % 1 + 1) % 1;
-      const pos = samplePolylineAtDistance(pts, segLens, progress * totalLen);
-
-      // Soft colored passenger glow halo
-      const glow = ctx.createRadialGradient(pos.x, pos.y, coreR * 0.4, pos.x, pos.y, auraR);
-      glow.addColorStop(0, routeColor);
-      glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      ctx.fillStyle = glow;
-      ctx.globalAlpha = palette.isDark ? 0.85 : 0.72;
-      ctx.beginPath();
-      ctx.arc(pos.x, pos.y, auraR, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Bright high-contrast white passenger dot with risk-colored rim
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = '#FFFFFF';
-      ctx.strokeStyle = routeColor;
-      ctx.lineWidth = rimW;
-      ctx.beginPath();
-      ctx.arc(pos.x, pos.y, coreR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    }
-  }
-
-  ctx.restore();
 }

@@ -56,25 +56,20 @@ describe('renderTelemetryHtml', () => {
         count: (hour % 7) + 2,
       })),
       currentHour: 10,
-      manualAtcMode: false,
-      singleRunwayMode: false,
       ...overrides,
     };
   }
 
-  it('renders 24 data-tide-hour columns and Mini ATC drill button IDs', () => {
-    const html = renderTelemetryHtml(
-      createTelemetryData({ currentHour: 14, manualAtcMode: true, singleRunwayMode: true }),
-    );
+  it('renders 24 data-tide-hour columns and omits removed Mini ATC drill buttons', () => {
+    const html = renderTelemetryHtml(createTelemetryData({ currentHour: 14 }));
 
     const hourMatches = [...html.matchAll(/data-tide-hour="(\d+)"/g)].map((m) => Number(m[1]));
     expect(hourMatches).toHaveLength(24);
     expect(hourMatches).toEqual(Array.from({ length: 24 }, (_, h) => h));
 
-    expect(html).toContain('class="tide-col current"\n          data-tide-hour="14"');
-    expect(html).toContain('id="btn-toggle-atc-mode"');
-    expect(html).toContain('id="btn-toggle-single-rwy"');
-    expect(html).toContain('aria-pressed="true"');
+    expect(html).toMatch(/class="tide-col current"\s+data-tide-hour="14"/);
+    expect(html).not.toContain('btn-toggle-atc-mode');
+    expect(html).not.toContain('btn-toggle-single-rwy');
   });
 
   it('escapes malicious HTML/attribute injection in trackTrainNos', () => {

@@ -31,6 +31,8 @@ export interface VariFlightRecord {
   delayReason: string;
   ontimeRate: string;
   aircraftAge?: number;
+  myFlownCount?: number;
+  myLastFlownDate?: string;
 }
 
 export interface VariFlightLocation {

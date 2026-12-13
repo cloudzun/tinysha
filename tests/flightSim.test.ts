@@ -1,5 +1,41 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { VariFlightRecord } from '../src/data/variflight';
 import { HongqiaoFlightSimulator } from '../src/sim/flightSim';
+
+function createVariFlightRecord(overrides: Partial<VariFlightRecord> = {}): VariFlightRecord {
+  return {
+    flightNumber: 'MU5101',
+    airlineName: '中国东方航空股份有限公司',
+    airlineIata: 'MU',
+    ftype: 'A333',
+    genericModel: 'Airbus A330-343',
+    registration: 'B-5374',
+    rawAnum: 'B5374',
+    direction: 'DEP',
+    depCode: 'SHA',
+    arrCode: 'PEK',
+    depCity: '上海',
+    arrCity: '北京',
+    depAirport: '上海虹桥',
+    arrAirport: '北京首都',
+    terminal: 'T2',
+    boardGate: '33',
+    standGate: '233',
+    checkinTable: 'C01-C14',
+    isRemoteBridge: false,
+    planTime: '2026-12-07 10:15:00',
+    estTime: '2026-12-07 10:15:00',
+    actualTime: '',
+    outgateTime: '',
+    ingateTime: '',
+    flightState: '计划',
+    boardState: '',
+    delayReason: '',
+    ontimeRate: '95%',
+    aircraftAge: 6.5,
+    ...overrides,
+  };
+}
 
 describe('HongqiaoFlightSimulator', () => {
   it('seeds a realistic initial fleet with parked gates and active movements', () => {
@@ -45,125 +81,150 @@ describe('HongqiaoFlightSimulator', () => {
     expect(rowsT2[0].schedTimeStr).not.toBe(rowsT1[0].schedTimeStr);
   });
 
-  it('handles triggerGoAround with callback, climb, and safe recovery back to APPROACH', () => {
+  it('advances automated approach, landing, taxi, and takeoff state machines without manual ATC', () => {
     const sim = new HongqiaoFlightSimulator('NORTH_36');
-    const onGoAround = vi.fn();
-    sim.setCallbacks({ onGoAround });
+    const onTouchdown = vi.fn();
+    const onTakeoff = vi.fn();
+    sim.setCallbacks({ onTouchdown, onTakeoff });
 
-    const approaching = sim.getAircraft().find((a) => a.phase === 'APPROACH');
-    const parked = sim.getAircraft().find((a) => a.phase === 'PARKED');
-    expect(approaching).toBeDefined();
-    expect(parked).toBeDefined();
+    const initialApproach = sim.getAircraft().find((a) => a.phase === 'APPROACH');
+    const initialTakeoff = sim.getAircraft().find((a) => a.phase === 'TAKEOFF');
+    const initialTaxiOut = sim.getAircraft().find((a) => a.phase === 'TAXI_OUT');
+    expect(initialApproach).toBeDefined();
+    expect(initialTakeoff).toBeDefined();
+    expect(initialTaxiOut).toBeDefined();
 
-    // Non-approaching aircraft should reject go-around
-    expect(sim.triggerGoAround(parked!.id)).toBe(false);
+    const approachId = initialApproach!.id;
+    const takeoffId = initialTakeoff!.id;
 
-    // Approaching aircraft enters GO_AROUND
-    const targetId = approaching!.id;
-    expect(sim.triggerGoAround(targetId)).toBe(true);
-    expect(approaching!.phase).toBe('GO_AROUND');
-    expect(approaching!.goAroundCount).toBe(1);
-    expect(onGoAround).toHaveBeenCalledTimes(1);
-    expect(onGoAround).toHaveBeenCalledWith(expect.objectContaining({ id: targetId }));
+    let initialTakeoffClimbed = false;
+    let approachLandedAndTaxied = false;
 
-    const initialAlt = approaching!.altitudeFt;
-    // Step 4 seconds and confirm climb
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 3000; i++) {
       sim.update(0.1);
-    }
-    const climbed = sim.getAircraft().find((a) => a.id === targetId);
-    expect(climbed).toBeDefined();
-    expect(climbed!.phase).toBe('GO_AROUND');
-    expect(climbed!.altitudeFt).toBeGreaterThan(initialAlt);
 
-    // Continue stepping until it exits pattern boundary and re-establishes APPROACH
-    let recoveredToApproach = false;
-    for (let i = 0; i < 1200; i++) {
-      sim.update(0.1);
-      const cur = sim.getAircraft().find((a) => a.id === targetId);
-      if (cur && cur.phase === 'APPROACH') {
-        recoveredToApproach = true;
+      const tk = sim.getAircraft().find((a) => a.id === takeoffId);
+      if (!tk || tk.phase === 'CLIMB_OUT') {
+        initialTakeoffClimbed = true;
+      }
+
+      const app = sim.getAircraft().find((a) => a.id === approachId);
+      if (app && (app.phase === 'TAXI_IN' || app.phase === 'PARKED')) {
+        approachLandedAndTaxied = true;
+      }
+
+      if (
+        initialTakeoffClimbed &&
+        approachLandedAndTaxied &&
+        onTouchdown.mock.calls.length > 0 &&
+        onTakeoff.mock.calls.length > 0
+      ) {
         break;
       }
     }
-    expect(recoveredToApproach).toBe(true);
+
+    expect(initialTakeoffClimbed).toBe(true);
+    expect(approachLandedAndTaxied).toBe(true);
+    expect(onTouchdown).toHaveBeenCalled();
+    expect(onTakeoff).toHaveBeenCalled();
   });
 
-  it('holds departures at HOLD_SHORT under manual ATC mode until grantTakeoffClearance is issued', () => {
+  it('passes myFlownCount and myLastFlownDate through applyVariFlightFlights and getFidsRows', () => {
     const sim = new HongqiaoFlightSimulator('NORTH_36');
-    expect(sim.isManualAtcMode()).toBe(false);
-    sim.setManualAtcMode(true);
-    expect(sim.isManualAtcMode()).toBe(true);
+    const refNow = new Date('2026-12-07T02:00:00.000Z'); // 10:00 Shanghai
 
-    // Advance simulation until a taxiing departure reaches HOLD_SHORT and awaits clearance
-    let holdAc = sim.getAircraft().find((a) => a.phase === 'HOLD_SHORT');
-    for (let i = 0; i < 3500 && !holdAc; i++) {
-      sim.update(0.1);
-      holdAc = sim.getAircraft().find((a) => a.phase === 'HOLD_SHORT');
-    }
-    expect(holdAc).toBeDefined();
+    const records: VariFlightRecord[] = [
+      createVariFlightRecord({
+        flightNumber: 'MU5101',
+        registration: 'B-5374',
+        rawAnum: 'B5374',
+        direction: 'DEP',
+        depCode: 'SHA',
+        arrCode: 'PEK',
+        depCity: '上海',
+        arrCity: '北京',
+        boardGate: '33',
+        standGate: '233',
+        planTime: '2026-12-07 10:20:00',
+        estTime: '2026-12-07 10:20:00',
+        myFlownCount: 4,
+        myLastFlownDate: '2025-11-22',
+      }),
+      createVariFlightRecord({
+        flightNumber: 'FM9236',
+        airlineName: '上海航空有限公司',
+        airlineIata: 'FM',
+        ftype: 'B738',
+        genericModel: 'Boeing 737-89P',
+        registration: 'B-1768',
+        rawAnum: 'B1768',
+        direction: 'ARR',
+        depCode: 'DLU',
+        arrCode: 'SHA',
+        depCity: '大理',
+        arrCity: '上海',
+        boardGate: '48',
+        standGate: '248',
+        planTime: '2026-12-07 10:06:00',
+        estTime: '2026-12-07 10:06:00',
+        myFlownCount: 1,
+        myLastFlownDate: '2024-05-03',
+      }),
+      createVariFlightRecord({
+        flightNumber: 'HO1251',
+        airlineName: '上海吉祥航空股份有限公司',
+        airlineIata: 'HO',
+        ftype: 'A320',
+        genericModel: 'Airbus A320-214',
+        registration: 'B-6717',
+        rawAnum: 'B6717',
+        direction: 'DEP',
+        depCode: 'SHA',
+        arrCode: 'SZX',
+        depCity: '上海',
+        arrCity: '深圳',
+        boardGate: '60',
+        standGate: '260',
+        planTime: '2026-12-07 10:30:00',
+        estTime: '2026-12-07 10:30:00',
+      }),
+    ];
 
-    const holdId = holdAc!.id;
-    // Step several more seconds: must remain at HOLD_SHORT waiting for manual clearance
-    for (let i = 0; i < 50; i++) {
-      sim.update(0.1);
-    }
-    const stillWaiting = sim.getAircraft().find((a) => a.id === holdId);
-    expect(stillWaiting).toBeDefined();
-    expect(stillWaiting!.phase).toBe('HOLD_SHORT');
-    expect(stillWaiting!.awaitingTakeoffClearance).toBe(true);
+    sim.applyVariFlightFlights(records, refNow);
 
-    // Non-HOLD_SHORT aircraft should return false
-    const parked = sim.getAircraft().find((a) => a.phase === 'PARKED');
-    if (parked) {
-      expect(sim.grantTakeoffClearance(parked.id)).toBe(false);
-    }
+    const fleet = sim.getAircraft();
+    const depAc = fleet.find((a) => a.flightNumber === 'MU5101');
+    const arrAc = fleet.find((a) => a.flightNumber === 'FM9236');
+    const unflownAc = fleet.find((a) => a.flightNumber === 'HO1251');
 
-    // Issue manual takeoff clearance and verify release into LINEUP / TAKEOFF
-    expect(sim.grantTakeoffClearance(holdId)).toBe(true);
-    let released = false;
-    for (let i = 0; i < 400; i++) {
-      const cur = sim.getAircraft().find((a) => a.id === holdId);
-      if (!cur || cur.phase === 'LINEUP' || cur.phase === 'TAKEOFF' || cur.phase === 'CLIMB_OUT') {
-        released = true;
-        break;
-      }
-      sim.update(0.1);
-    }
-    expect(released).toBe(true);
-  });
+    expect(depAc).toBeDefined();
+    expect(depAc!.myFlownCount).toBe(4);
+    expect(depAc!.myLastFlownDate).toBe('2025-11-22');
 
-  it('toggles single-runway mode and logs dispatch events', () => {
-    const sim = new HongqiaoFlightSimulator('NORTH_36');
-    expect(sim.isSingleRunwayMode()).toBe(false);
+    expect(arrAc).toBeDefined();
+    expect(arrAc!.myFlownCount).toBe(1);
+    expect(arrAc!.myLastFlownDate).toBe('2024-05-03');
 
-    const beforeCount = sim.getDispatchLogs().length;
-    sim.setSingleRunwayMode(true);
-    expect(sim.isSingleRunwayMode()).toBe(true);
-    expect(sim.getDispatchLogs().length).toBeGreaterThan(beforeCount);
-    expect(sim.getDispatchLogs()[0].title).toContain('单跑道');
+    expect(unflownAc).toBeDefined();
+    expect(unflownAc!.myFlownCount).toBeUndefined();
+    expect(unflownAc!.myLastFlownDate).toBeUndefined();
 
-    sim.setSingleRunwayMode(false);
-    expect(sim.isSingleRunwayMode()).toBe(false);
-    expect(sim.getDispatchLogs()[0].title).toContain('双跑道');
-  });
+    const rows = sim.getFidsRows(refNow);
+    const depRow = rows.find((r) => r.flightNumber === 'MU5101');
+    const arrRow = rows.find((r) => r.flightNumber === 'FM9236');
+    const unflownRow = rows.find((r) => r.flightNumber === 'HO1251');
 
-  it('expedites turnaround and pushback for a PARKED aircraft', () => {
-    const sim = new HongqiaoFlightSimulator('NORTH_36');
-    const parked = sim.getAircraft().find((a) => a.phase === 'PARKED');
-    const taxiing = sim.getAircraft().find((a) => a.phase === 'TAXI_OUT');
-    expect(parked).toBeDefined();
-    expect(taxiing).toBeDefined();
+    expect(depRow).toBeDefined();
+    expect(depRow!.myFlownCount).toBe(4);
+    expect(depRow!.myLastFlownDate).toBe('2025-11-22');
 
-    expect(sim.expeditePushback(taxiing!.id)).toBe(false);
-    expect(sim.expeditePushback(parked!.id)).toBe(true);
-    expect(parked!.dwellProgress).toBeGreaterThanOrEqual(0.95);
+    expect(arrRow).toBeDefined();
+    expect(arrRow!.myFlownCount).toBe(1);
+    expect(arrRow!.myLastFlownDate).toBe('2024-05-03');
 
-    // Advancing 1 second should finish turnaround and start PUSHBACK
-    for (let i = 0; i < 10; i++) {
-      sim.update(0.1);
-    }
-    expect(parked!.phase).toBe('PUSHBACK');
+    expect(unflownRow).toBeDefined();
+    expect(unflownRow!.myFlownCount).toBeUndefined();
+    expect(unflownRow!.myLastFlownDate).toBeUndefined();
   });
 
   it('returns a 24-hour flight histogram covering hours 0..23 with positive total flights', () => {

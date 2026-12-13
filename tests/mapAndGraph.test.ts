@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   ARP_LAT,
   ARP_LON,
-  EASTER_EGGS,
+  CAMERA_PRESETS,
   latLonToWorld,
+  NECC_CLOVER,
+  RUNWAYS,
+  SPOTTER_SPOT_POS,
   worldToLatLon,
 } from '../src/world/hongqiaoMap';
 import {
@@ -54,27 +57,33 @@ describe('Hongqiao coordinate projection', () => {
   });
 });
 
-describe('EASTER_EGGS catalog', () => {
-  it('contains all 8 easter egg landmarks with unique ids', () => {
-    expect(EASTER_EGGS).toHaveLength(8);
-    const ids = EASTER_EGGS.map((e) => e.id);
-    expect(new Set(ids).size).toBe(8);
-    expect(new Set(ids)).toEqual(
-      new Set([
-        'spotters',
-        'old-tower',
-        'taxi-queue',
-        'c919-hero',
-        'fbo-base',
-        'necc-clover',
-        'sync-shot',
-        'airport-link',
-      ]),
-    );
-    for (const egg of EASTER_EGGS) {
-      expect(Number.isFinite(egg.pos.x)).toBe(true);
-      expect(Number.isFinite(egg.pos.y)).toBe(true);
-      expect(egg.radius).toBeGreaterThan(0);
+describe('Hongqiao landmark geometry & camera presets', () => {
+  it('defines valid SPOTTER_SPOT_POS south of East Runway and NECC_CLOVER four-leaf geometry', () => {
+    expect(Number.isFinite(SPOTTER_SPOT_POS.x)).toBe(true);
+    expect(Number.isFinite(SPOTTER_SPOT_POS.y)).toBe(true);
+    expect(SPOTTER_SPOT_POS.y).toBeLessThan(RUNWAYS[0].southEnd.y);
+    expect(Math.abs(SPOTTER_SPOT_POS.x - RUNWAYS[0].southEnd.x)).toBeLessThan(200);
+
+    expect(Number.isFinite(NECC_CLOVER.center.x)).toBe(true);
+    expect(Number.isFinite(NECC_CLOVER.center.y)).toBe(true);
+    expect(NECC_CLOVER.center.x).toBeLessThan(-2000);
+    expect(NECC_CLOVER.radius).toBeGreaterThan(0);
+    expect(NECC_CLOVER.petalAngleDeg).toEqual([45, 135, 225, 315]);
+    expect(NECC_CLOVER.label).toContain('国家会展中心');
+  });
+
+  it('defines unique, well-formed CAMERA_PRESETS covering key hub viewpoints', () => {
+    expect(CAMERA_PRESETS.length).toBeGreaterThanOrEqual(7);
+    const ids = CAMERA_PRESETS.map((p) => p.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const requiredId of ['overview', 't2', 'runways', 't1', 'hsr', 'hub', 'fbo']) {
+      expect(ids).toContain(requiredId);
+    }
+    for (const preset of CAMERA_PRESETS) {
+      expect(preset.label.trim().length).toBeGreaterThan(0);
+      expect(Number.isFinite(preset.x)).toBe(true);
+      expect(Number.isFinite(preset.y)).toBe(true);
+      expect(preset.zoom).toBeGreaterThan(0);
     }
   });
 });

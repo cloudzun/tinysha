@@ -3,30 +3,19 @@ import { AirfieldSoundscape } from './audio/soundscape';
 import { getBusBoardRows } from './data/busSchedule';
 import {
   fetchAohTimetable,
+  formatMinHHMM,
   getHsrBoardRows,
   getShanghaiMinutesOfDay,
+  matchesTrainCode,
   type AohTrainLite,
 } from './data/hsrTrains';
 import { LiveSourceManager, loadDataSourceConfig } from './data/liveSources';
-import {
-  applyWeatherOverride,
-  fetchZsssMetar,
-  weatherLabelZh,
-  type MetarData,
-  type RunwayFlow,
-  type WeatherOverride,
-} from './data/metar';
+import { fetchZsssMetar, type MetarData } from './data/metar';
 import { getMetroStationBoard } from './data/metroSchedule';
 import type { AircraftState } from './data/provider';
 import type { FidsFlightRow } from './data/schedule';
-import {
-  findTransfersForAircraft,
-  findTransfersForHsr,
-  type TransferSuggestion,
-} from './data/transferHelper';
 import { fetchTailLocation, type VariFlightLocation } from './data/variflight';
 import { HongqiaoMinimapRenderer } from './render/minimap';
-import type { ActiveTransferOverlay } from './render/pathOverlay';
 import { HongqiaoRenderer, type PickedEntity } from './render/renderer';
 import type { TimeOfDayMode } from './render/theme';
 import { HongqiaoFlightSimulator } from './sim/flightSim';
@@ -34,7 +23,6 @@ import { GATES } from './sim/taxiGraph';
 import { HongqiaoTransitSimulator } from './sim/transitSim';
 import { CommandPalette, type SearchItem } from './ui/commandPalette';
 import { TinyShaHud, type HubTelemetrySnapshot } from './ui/hud';
-import { capturePhotoCard } from './ui/photoCard';
 import {
   loadPreferences,
   readUrlState,
@@ -47,7 +35,6 @@ import {
   ARP_LON,
   BUS_HUBS,
   CAMERA_PRESETS,
-  EASTER_EGGS,
   isOsmRoadsLoaded,
   loadOsmRoadsAsync,
   METRO_LINES,
@@ -66,11 +53,8 @@ const soundscape = new AirfieldSoundscape();
 // Load persisted preferences & URL hash overrides
 const savedPrefs = loadPreferences();
 const urlInit = readUrlState();
-const validEggIds = new Set<string>(EASTER_EGGS.map((e) => e.id));
 
-let rawMetar: MetarData | null = null;
-let weatherOverride: WeatherOverride = 'LIVE';
-let manualFlowOverride: RunwayFlow | null = null;
+let metar: MetarData | null = null;
 let timeMode: TimeOfDayMode = urlInit.timeMode ?? savedPrefs.timeMode ?? 'auto';
 let simSpeed = urlInit.speed ?? 1;
 let simClockMs = Date.now();
@@ -78,7 +62,6 @@ let isSimTimeCustom = false;
 let isPaused = false;
 let showMetro = urlInit.metro ?? savedPrefs.showMetro ?? true;
 let showRoads = urlInit.roads ?? savedPrefs.showRoads ?? false;
-let showTransfers = urlInit.transfers ?? savedPrefs.showTransfers ?? false;
 let showLabels = urlInit.labels ?? savedPrefs.showLabels ?? true;
 let showWeatherFx = savedPrefs.showWeatherFx ?? true;
 let immersiveMode = false;
@@ -87,11 +70,6 @@ let simClockSec = 0;
 let fidsCache: { key: string; rows: FidsFlightRow[] } | null = null;
 let selectedEntityId: string | null = null;
 let selectedType: PickedEntity['kind'] | null = null;
-const discoveredEggs = new Set<string>(
-  (savedPrefs.discoveredEggs ?? []).filter((id) => validEggIds.has(id)),
-);
-let activeTransfer: ActiveTransferOverlay | null = null;
-let lastSyncShotBanner: { text: string; expiresAtMs: number } | null = null;
 let lastTailGps: { aircraftId: string; loc: VariFlightLocation; distanceKm: number; onMap: boolean } | null = null;
 let gpsLoadingId: string | null = null;
 let hsrSnapshotDate = '';
@@ -115,15 +93,10 @@ if (urlInit.preset) {
   renderer.setCameraTarget(urlInit.x, urlInit.y, urlInit.zoom ?? renderer.camera.zoom, null);
 }
 
-function getEffectiveMetar(): MetarData | null {
-  return applyWeatherOverride(rawMetar, weatherOverride);
-}
-
 function syncWeatherEffects(): void {
-  const eff = getEffectiveMetar();
-  if (!eff) return;
-  flightSim.setWeatherCondition(eff.condition);
-  soundscape.setWeather(eff.condition);
+  if (!metar) return;
+  flightSim.setWeatherCondition(metar.condition);
+  soundscape.setWeather(metar.condition);
 }
 
 function persistPreferences(): void {
@@ -131,10 +104,8 @@ function persistPreferences(): void {
     timeMode,
     showMetro,
     showRoads,
-    showTransfers,
     showLabels,
     showWeatherFx,
-    discoveredEggs: Array.from(discoveredEggs),
   });
 }
 
@@ -149,7 +120,6 @@ function syncUrlHash(): void {
     timeMode,
     metro: showMetro,
     roads: showRoads,
-    transfers: showTransfers,
     labels: showLabels,
   });
 }
@@ -394,39 +364,37 @@ function resolveSelectedEntity(): PickedEntity | null {
     const hub = BUS_HUBS.find((h) => h.id === selectedEntityId);
     return hub ? { kind: 'bus_station', hub } : null;
   }
-  if (selectedType === 'egg') {
-    const egg = EASTER_EGGS.find((e) => e.id === selectedEntityId);
-    return egg ? { kind: 'egg', egg } : null;
-  }
   return null;
-}
-
-function discoverEgg(eggId: string, label: string): void {
-  if (!discoveredEggs.has(eggId)) {
-    discoveredEggs.add(eggId);
-    persistPreferences();
-    soundscape.playChime();
-    hud.showToast(`✨ 解锁虹桥彩蛋 (${discoveredEggs.size}/${EASTER_EGGS.length})：${label}`);
-  }
 }
 
 function focusAircraft(ac: AircraftState): void {
   selectedEntityId = ac.id;
   selectedType = 'aircraft';
   renderer.setCameraTarget(ac.x, ac.y, Math.max(renderer.camera.zoom, 0.78), ac.id);
-  if (ac.isC919Special) discoverEgg('c919-hero', '国产大飞机 C919 专属航班');
-  if (ac.terminal === 'FBO') discoverEgg('fbo-base', '虹桥公务机基地 FBO');
 }
 
 function focusHsrByCode(trainCode: string): void {
-  const train = transitSim.dispatchHsrTrain(trainCode);
+  const train = transitSim.hsrTrains.find(
+    (t) =>
+      t.trainNo === trainCode ||
+      matchesTrainCode(t.trainNo, trainCode) ||
+      matchesTrainCode(trainCode, t.trainNo),
+  );
   if (train) {
     selectedEntityId = train.id;
     selectedType = 'hsr';
     renderer.setCameraTarget(train.x, train.y, Math.max(renderer.camera.zoom, 0.72), train.id);
     hud.showToast(`🚄 已定位 ${train.trainNo} 次（${train.platform} · ${train.carCount}编组）`);
+    return;
+  }
+  const rec =
+    hsrScheduleMap.get(trainCode) ??
+    transitSim.getHsrScheduleRecords().find((r) => matchesTrainCode(r.trainCode, trainCode));
+  if (rec) {
+    const timeStr = formatMinHHMM(rec.aohDepartMin ?? rec.aohArriveMin);
+    hud.showToast(`🚄 ${trainCode} 计划 ${timeStr} 经停虹桥站（${rec.track}股道），当前未在站内`);
   } else {
-    hud.showToast(`暂未调度到车次 ${trainCode}`);
+    hud.showToast(`🚄 ${trainCode} 当前未在虹桥站内运行`);
   }
 }
 
@@ -438,9 +406,6 @@ function focusMetroLine(lineId: string): void {
     selectedEntityId = train.id;
     selectedType = 'metro';
     renderer.setCameraTarget(train.x, train.y, Math.max(renderer.camera.zoom, 0.62), train.id);
-    if (lineId === 'airport-link') {
-      discoverEgg('airport-link', '上海机场联络线');
-    }
     hud.showToast(`🚇 已开启地下透视并追踪 ${train.lineName}`);
   } else {
     hud.showToast(`当前线路暂无在线列车`);
@@ -463,100 +428,16 @@ function focusBusRoute(routeId: string): void {
 }
 
 function focusFidsRow(row: FidsFlightRow): void {
-  if (!liveSources.isSimDriven()) {
-    const match = activeAircraftList().find((a) => a.flightNumber === row.flightNumber);
-    if (match) {
-      focusAircraft(match);
-    } else {
-      hud.showToast(`当前实时数据源未包含 ${row.flightNumber}`);
-    }
+  const match = activeAircraftList().find(
+    (a) => a.scheduleId === row.scheduleId || a.flightNumber === row.flightNumber,
+  );
+  if (match) {
+    focusAircraft(match);
     return;
-  }
-  const ac = flightSim.dispatchScheduledFlight(row.scheduleId);
-  if (ac) {
-    focusAircraft(ac);
-  } else {
-    hud.showToast(`机位繁忙，${row.flightNumber} 正在排队等待放行`);
-  }
-}
-
-function handleHighlightTransfer(tf: TransferSuggestion | null): void {
-  if (!tf) {
-    activeTransfer = null;
-    hud.showToast('已清除空铁换乘路线模拟');
-    return;
-  }
-  if (activeTransfer?.id === tf.id) {
-    activeTransfer = null;
-    hud.showToast('已关闭当前换乘路线模拟');
-    return;
-  }
-  activeTransfer = {
-    id: tf.id,
-    title: `${tf.code} · ${tf.title}`,
-    routeSummary: tf.routeSummary,
-    walkMin: tf.walkMin,
-    riskLevel: tf.riskLevel,
-    riskLabel: tf.riskLabel,
-    color: tf.color,
-    points: tf.corridorPoints,
-  };
-  if (tf.corridorPoints.length >= 2) {
-    const mid = tf.corridorPoints[Math.floor(tf.corridorPoints.length / 2)];
-    activePreset = '';
-    renderer.setCameraTarget(mid.x, mid.y, Math.max(renderer.camera.zoom, 0.56), null);
   }
   hud.showToast(
-    `🚶 换乘路线模拟：${tf.routeSummary}（步行约${tf.walkMin}分 · ${tf.riskLabel}）`,
+    `✈️ ${row.flightNumber} 计划 ${row.estTimeStr || row.schedTimeStr} 执行（${row.statusZh}），当前未在场`,
   );
-}
-
-function handleCapturePhoto(): void {
-  const eff = getEffectiveMetar();
-  const simTimeStr = `${getSimNowDate().toLocaleTimeString('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  })} CST`;
-  const flowLabel =
-    flightSim.getRunwayFlow() === 'NORTH_36'
-      ? flightSim.isSingleRunwayMode()
-        ? '36L 单跑道混合起降'
-        : '向北运行 · 36L起 / 36R落'
-      : flightSim.isSingleRunwayMode()
-        ? '18R 单跑道混合起降'
-        : '向南运行 · 18R起 / 18L落';
-  const metarText = eff
-    ? `${eff.temp}°C · ${weatherLabelZh(eff.condition)} · 风${String(eff.wdir).padStart(3, '0')}° ${eff.wspdMps}m/s · Q${eff.altimHpa}`
-    : 'ZSSS 虹桥实时气象';
-
-  let headline: string | undefined;
-  let subline: string | undefined;
-  const sel = resolveSelectedEntity();
-  if (lastSyncShotBanner && Date.now() < lastSyncShotBanner.expiresAtMs) {
-    headline = lastSyncShotBanner.text;
-    subline = '虹桥空铁联运经典瞬间';
-  } else if (sel?.kind === 'aircraft') {
-    headline = `${sel.aircraft.flightNumber} · ${sel.aircraft.model} (${sel.aircraft.registration})`;
-    subline = `${sel.aircraft.originCity} → ${sel.aircraft.destCity} · ${sel.aircraft.terminal}-${sel.aircraft.gateId}`;
-  } else if (sel?.kind === 'hsr') {
-    headline = `${sel.train.trainNo} 次 · ${sel.train.emuModel} (${sel.train.carCount}编组)`;
-    subline = `${sel.train.route} · ${sel.train.platform}`;
-  } else if (activeTransfer) {
-    headline = `空铁换乘路线 · ${activeTransfer.title}`;
-    subline = `${activeTransfer.routeSummary} · 步行约 ${activeTransfer.walkMin} 分`;
-  }
-
-  const ok = capturePhotoCard(canvas, {
-    simTimeStr,
-    metarText,
-    runwayFlowLabel: flowLabel,
-    headline,
-    subline,
-  });
-  hud.showToast(ok ? '📷 虹桥拍机纪念卡 PNG 已保存下载' : '⚠️ 导出纪念卡失败，请重试');
 }
 
 function buildSearchItems(): SearchItem[] {
@@ -566,33 +447,39 @@ function buildSearchItems(): SearchItem[] {
   // 1. Active & Scheduled Flights
   for (const ac of activeAircraftList()) {
     seenFlights.add(ac.flightNumber);
+    const flown = (ac.myFlownCount ?? 0) > 0;
+    const flownTag = flown ? ` · ✦ 飞过×${ac.myFlownCount}` : '';
+    const flownKw = flown ? ' 我飞过 足迹 乘坐' : '';
     items.push({
       id: `ac-${ac.id}`,
       kind: 'flight',
       badge: ac.flightNumber,
-      badgeColor: ac.isC919Special ? '#F59E0B' : '#38BDF8',
-      title: `${ac.flightNumber} · ${ac.originCity} → ${ac.destCity}`,
-      subtitle: `${ac.model} (${ac.registration}) · ${ac.terminal}-${ac.gateId} · 在场运行中`,
-      keywords: `${ac.flightNumber} ${ac.registration} ${ac.model} ${ac.originCity} ${ac.destCity} ${ac.originIata} ${ac.destIata} ${ac.terminal} ${ac.gateId} ${ac.airline.nameZh}`,
+      badgeColor: ac.isC919Special ? '#F59E0B' : flown ? '#818CF8' : '#38BDF8',
+      title: `${ac.flightNumber} · ${ac.originCity} → ${ac.destCity}${flownTag}`,
+      subtitle: `${ac.model} (${ac.registration}) · ${ac.terminal}-${ac.gateId} · 在场运行中${ac.myLastFlownDate ? ` · 最近乘坐 ${ac.myLastFlownDate}` : ''}`,
+      keywords: `${ac.flightNumber} ${ac.registration} ${ac.model} ${ac.originCity} ${ac.destCity} ${ac.originIata} ${ac.destIata} ${ac.terminal} ${ac.gateId} ${ac.airline.nameZh}${flownKw}`,
       onSelect: () => focusAircraft(ac),
     });
   }
 
   for (const row of visibleFidsRows(false, true)) {
     if (seenFlights.has(row.flightNumber)) continue;
+    const flown = (row.myFlownCount ?? 0) > 0;
+    const flownTag = flown ? ` · ✦ 飞过×${row.myFlownCount}` : '';
+    const flownKw = flown ? ' 我飞过 足迹 乘坐' : '';
     items.push({
       id: `fids-${row.scheduleId}`,
       kind: 'flight',
       badge: row.flightNumber,
-      badgeColor: row.direction === 'DEP' ? '#0EA5E9' : '#10B981',
-      title: `${row.flightNumber} · ${row.direction === 'DEP' ? `虹桥 → ${row.counterpartCity}` : `${row.counterpartCity} → 虹桥`}`,
-      subtitle: `${row.model} · ${row.terminal}-${row.boardGate || row.gateId} · ${row.estTimeStr || row.schedTimeStr} · ${row.statusZh}`,
-      keywords: `${row.flightNumber} ${row.registration} ${row.model} ${row.counterpartCity} ${row.counterpartIata} ${row.terminal} ${row.gateId} ${row.boardGate ?? ''} ${row.specialLabel ?? ''}`,
+      badgeColor: flown ? '#818CF8' : row.direction === 'DEP' ? '#0EA5E9' : '#10B981',
+      title: `${row.flightNumber} · ${row.direction === 'DEP' ? `虹桥 → ${row.counterpartCity}` : `${row.counterpartCity} → 虹桥`}${flownTag}`,
+      subtitle: `${row.model} · ${row.terminal}-${row.boardGate || row.gateId} · ${row.estTimeStr || row.schedTimeStr} · ${row.statusZh}${row.myLastFlownDate ? ` · 最近乘坐 ${row.myLastFlownDate}` : ''}`,
+      keywords: `${row.flightNumber} ${row.registration} ${row.model} ${row.counterpartCity} ${row.counterpartIata} ${row.terminal} ${row.gateId} ${row.boardGate ?? ''} ${row.specialLabel ?? ''}${flownKw}`,
       onSelect: () => focusFidsRow(row),
     });
   }
 
-  // 2. HSR Trains (620 catalog)
+  // 2. HSR Trains (615 catalog)
   for (const rec of transitSim.getHsrScheduleRecords()) {
     items.push({
       id: `hsr-${rec.trainCode}`,
@@ -633,14 +520,11 @@ function buildSearchItems(): SearchItem[] {
         selectedEntityId = st.id;
         selectedType = 'metro_station';
         renderer.setCameraTarget(st.markerPos.x, st.markerPos.y, Math.max(renderer.camera.zoom, 0.56), null);
-        if (st.linesSummary.includes('市域') || st.linesSummary.includes('机场')) {
-          discoverEgg('airport-link', '上海机场联络线');
-        }
       },
     });
   }
 
-  // 4. Bus Hubs & Routes
+  // 4. Bus Hubs & Routes (36 routes)
   for (const hub of BUS_HUBS) {
     items.push({
       id: `bus-hub-${hub.id}`,
@@ -670,24 +554,7 @@ function buildSearchItems(): SearchItem[] {
     });
   }
 
-  // 5. Easter Eggs & Camera Presets
-  for (const egg of EASTER_EGGS) {
-    items.push({
-      id: `egg-${egg.id}`,
-      kind: 'egg',
-      badge: '彩蛋',
-      badgeColor: '#F59E0B',
-      title: egg.title,
-      subtitle: egg.subtitle,
-      keywords: `${egg.title} ${egg.subtitle} ${egg.description} 彩蛋 地标 四叶草`,
-      onSelect: () => {
-        selectedEntityId = egg.id;
-        selectedType = 'egg';
-        renderer.setCameraTarget(egg.pos.x, egg.pos.y, egg.id === 'necc-clover' ? 0.52 : 1.0, null);
-        discoverEgg(egg.id, egg.title);
-      },
-    });
-  }
+  // 5. Camera Presets (7 views)
   for (const preset of CAMERA_PRESETS) {
     items.push({
       id: `preset-${preset.id}`,
@@ -718,7 +585,6 @@ const hud = new TinyShaHud(
       if (!preset) return;
       activePreset = presetId;
       renderer.setCameraTarget(preset.x, preset.y, preset.zoom, null);
-      if (presetId === 'fbo') discoverEgg('fbo-base', '虹桥公务机基地 FBO');
       syncUrlHash();
     },
     onTimeMode: (mode) => {
@@ -761,12 +627,6 @@ const hud = new TinyShaHud(
         hud.showToast('已隐藏城市公路路网图层');
       }
     },
-    onToggleTransfers: () => {
-      showTransfers = !showTransfers;
-      persistPreferences();
-      syncUrlHash();
-      hud.showToast(showTransfers ? '🚶 已开启空铁轨换乘通廊指示' : '已隐藏换乘通廊');
-    },
     onToggleLabels: () => {
       showLabels = !showLabels;
       persistPreferences();
@@ -779,8 +639,7 @@ const hud = new TinyShaHud(
     onToggleSound: () => {
       const on = soundscape.toggle();
       if (on) {
-        const eff = getEffectiveMetar();
-        if (eff) soundscape.setWeather(eff.condition);
+        if (metar) soundscape.setWeather(metar.condition);
         soundscape.playChime();
       }
     },
@@ -790,71 +649,11 @@ const hud = new TinyShaHud(
     onOpenSearch: () => {
       commandPalette.toggle();
     },
-    onCapturePhoto: () => {
-      handleCapturePhoto();
-    },
-    onWeatherOverride: (override) => {
-      weatherOverride = override;
-      syncWeatherEffects();
-      hud.showToast(
-        override === 'LIVE'
-          ? '🌦 已恢复 ZSSS 实时 METAR 气象'
-          : `🧪 天气沙盒切换至：${weatherLabelZh(override)}`,
-      );
-    },
-    onToggleManualAtc: () => {
-      const next = !flightSim.isManualAtcMode();
-      flightSim.setManualAtcMode(next);
-      hud.showToast(
-        next
-          ? '🎛 已开启 Mini ATC 手动起飞放行模式（请在调度台或详情卡核准放行）'
-          : '已恢复塔台自动起飞放行',
-      );
-    },
-    onToggleSingleRunway: () => {
-      const next = !flightSim.isSingleRunwayMode();
-      flightSim.setSingleRunwayMode(next);
-      hud.showToast(
-        next
-          ? '🚧 已开启单跑道混合起降演练（东跑道关闭，西跑道统一起降）'
-          : '✈️ 已恢复双跑道独立平行运行',
-      );
-    },
-    onGrantTakeoffClearance: (aircraftId) => {
-      const ok = flightSim.grantTakeoffClearance(aircraftId);
-      if (ok) {
-        soundscape.playChime(0.75);
-        hud.showToast('✅ 已核准起飞放行，航班正在进入跑道对正');
-      } else {
-        hud.showToast('当前跑道净空未就绪，暂无法立即放行');
-      }
-    },
-    onTriggerGoAround: (aircraftId) => {
-      const ok = flightSim.triggerGoAround(aircraftId);
-      if (ok) {
-        hud.showToast('🔄 已指令该进近航班复飞拉起（GO-AROUND）');
-      }
-    },
-    onExpeditePushback: (aircraftId) => {
-      const ok = flightSim.expeditePushback(aircraftId);
-      if (ok) {
-        hud.showToast('🚜 已指令地勤加速过站并提前顶推');
-      }
-    },
-    onHighlightTransfer: (suggestion) => {
-      handleHighlightTransfer(suggestion);
-    },
-    onGetGroundServices: (aircraftId) => transitSim.getActiveServicesForAircraft(aircraftId),
     onMinimapJump: (wx, wy) => {
       activePreset = '';
       renderer.camera.followEntityId = null;
       renderer.setCameraTarget(wx, wy, Math.max(renderer.camera.zoom, 0.42), null);
       syncUrlHash();
-    },
-    onToggleFlow: () => {
-      const next: RunwayFlow = flightSim.getRunwayFlow() === 'NORTH_36' ? 'SOUTH_18' : 'NORTH_36';
-      manualFlowOverride = next;
-      flightSim.setRunwayFlow(next);
     },
     onSelectTarget: (targetId) => {
       const ac = activeAircraftList().find((a) => a.id === targetId);
@@ -895,20 +694,6 @@ const hud = new TinyShaHud(
     onGetHsrScheduleMap: () => hsrScheduleMap,
     onGetMetroRows: () => getMetroStationBoard(getSimNowDate()),
     onGetBusRows: () => getBusBoardRows(getSimNowDate()),
-    onGetTransfersForHsr: (train) =>
-      findTransfersForHsr(
-        train,
-        visibleFidsRows(false, true),
-        getMetroStationBoard(getSimNowDate()),
-        getSimNowDate(),
-      ),
-    onGetTransfersForAircraft: (ac) =>
-      findTransfersForAircraft(
-        ac,
-        transitSim.getHsrScheduleRecords(),
-        getMetroStationBoard(getSimNowDate()),
-        getSimNowDate(),
-      ),
     onToggleFollow: (entityId) => {
       if (renderer.camera.followEntityId === entityId) {
         renderer.camera.followEntityId = null;
@@ -920,26 +705,6 @@ const hud = new TinyShaHud(
       selectedEntityId = null;
       selectedType = null;
       renderer.camera.followEntityId = null;
-    },
-    onFocusEgg: (eggId) => {
-      const egg = EASTER_EGGS.find((e) => e.id === eggId);
-      if (!egg) return;
-      if (egg.id === 'c919-hero') {
-        const c919 = activeAircraftList().find((a) => a.isC919Special);
-        if (c919) {
-          focusAircraft(c919);
-          return;
-        }
-      }
-      selectedEntityId = egg.id;
-      selectedType = 'egg';
-      renderer.setCameraTarget(
-        egg.pos.x,
-        egg.pos.y,
-        egg.id === 'necc-clover' ? 0.52 : 1.05,
-        null,
-      );
-      discoverEgg(egg.id, egg.title);
     },
     onUpdateDataSource: (next) => {
       const prevMode = liveSources.getConfig().mode;
@@ -993,8 +758,7 @@ const hud = new TinyShaHud(
     },
   },
   {
-    metar: getEffectiveMetar(),
-    weatherOverride,
+    metar,
     runwayFlow: flightSim.getRunwayFlow(),
     timeMode,
     simSpeed,
@@ -1003,13 +767,11 @@ const hud = new TinyShaHud(
     isPaused,
     showMetro,
     showRoads,
-    showTransfers,
     showLabels,
     showWeatherFx,
     soundEnabled: false,
     immersiveMode,
     activePreset,
-    discoveredEggs,
     selected: null,
     followEntityId: null,
     dispatchLogs: flightSim.getDispatchLogs(),
@@ -1026,10 +788,6 @@ const hud = new TinyShaHud(
     dataSourceConfig: liveSources.getConfig(),
     dataSourceStatus: liveSources.getStatus(),
     telemetry: computeHubTelemetry(activeAircraftList()),
-    manualAtcMode: flightSim.isManualAtcMode(),
-    singleRunwayMode: flightSim.isSingleRunwayMode(),
-    awaitingClearanceFlights: [],
-    activeTransferId: null,
     flightHistogram: getFlightHistogramCached(),
     hsrHistogram: getHsrHistogramCached(),
   },
@@ -1060,17 +818,6 @@ flightSim.setCallbacks({
       renderer.camera.zoom,
     );
     if (gain > 0) soundscape.playTouchdown(gain);
-  },
-  onGoAround: (ac) => {
-    const gain = soundscape.computeSpatialGain(
-      ac.x,
-      ac.y,
-      renderer.camera.x,
-      renderer.camera.y,
-      renderer.camera.zoom,
-    );
-    if (gain > 0) soundscape.playGoAround(gain);
-    hud.showToast(`⚠️ ${ac.flightNumber} 执行复飞（GO-AROUND）正在拉起爬升`);
   },
 });
 
@@ -1227,21 +974,12 @@ function handlePointerEnd(e: PointerEvent): void {
         if (picked.kind === 'aircraft') {
           selectedEntityId = picked.aircraft.id;
           selectedType = 'aircraft';
-          if (picked.aircraft.isC919Special) {
-            discoverEgg('c919-hero', '国产大飞机 C919 专属航班');
-          }
-          if (picked.aircraft.terminal === 'FBO') {
-            discoverEgg('fbo-base', '虹桥公务机基地 FBO');
-          }
         } else if (picked.kind === 'hsr') {
           selectedEntityId = picked.train.id;
           selectedType = 'hsr';
         } else if (picked.kind === 'metro') {
           selectedEntityId = picked.train.id;
           selectedType = 'metro';
-          if (picked.train.lineId === 'airport-link') {
-            discoverEgg('airport-link', '上海机场联络线');
-          }
         } else if (picked.kind === 'bus') {
           selectedEntityId = picked.bus.id;
           selectedType = 'bus';
@@ -1254,12 +992,6 @@ function handlePointerEnd(e: PointerEvent): void {
             Math.max(renderer.camera.zoom, 0.56),
             null,
           );
-          if (
-            picked.station.linesSummary.includes('市域') ||
-            picked.station.linesSummary.includes('机场')
-          ) {
-            discoverEgg('airport-link', '上海机场联络线');
-          }
           hud.showToast(`🚇 已打开 ${picked.station.name} 时刻表`);
         } else if (picked.kind === 'bus_station') {
           selectedEntityId = picked.hub.id;
@@ -1271,10 +1003,6 @@ function handlePointerEnd(e: PointerEvent): void {
             null,
           );
           hud.showToast(`🚌 已打开 ${picked.hub.name} 公交时刻表`);
-        } else {
-          selectedEntityId = picked.egg.id;
-          selectedType = 'egg';
-          discoverEgg(picked.egg.id, picked.egg.title);
         }
       } else {
         selectedEntityId = null;
@@ -1337,10 +1065,6 @@ window.addEventListener('keydown', (e) => {
     persistPreferences();
     syncUrlHash();
     if (showRoads) void ensureOsmRoadsLoaded(false);
-  } else if (e.code === 'KeyT') {
-    showTransfers = !showTransfers;
-    persistPreferences();
-    syncUrlHash();
   } else if (e.code === 'KeyL') {
     showLabels = !showLabels;
     persistPreferences();
@@ -1367,10 +1091,8 @@ document.addEventListener('visibilitychange', () => {
 });
 
 async function refreshMetar(): Promise<void> {
-  rawMetar = await fetchZsssMetar();
-  if (!manualFlowOverride) {
-    flightSim.setRunwayFlow(rawMetar.recommendedFlow);
-  }
+  metar = await fetchZsssMetar();
+  flightSim.setRunwayFlow(metar.recommendedFlow);
   syncWeatherEffects();
 }
 void refreshMetar();
@@ -1408,14 +1130,8 @@ function tick(now: number): void {
   const transitRes = isPaused ? {} : transitSim.update(simDt, aircraft, simNowDate);
   if (transitRes.syncShot) {
     const { train, plane } = transitRes.syncShot;
-    const text = `🚄✈️ 空铁同框！${plane.flightNumber} 与 ${train.trainNo} 同屏交汇`;
-    lastSyncShotBanner = { text, expiresAtMs: Date.now() + 15_000 };
-    hud.showToast(text);
-    discoverEgg('sync-shot', '空铁同框黄金机位');
+    hud.showToast(`🚄✈️ 空铁同框！${plane.flightNumber} 与 ${train.trainNo} 同屏交汇`);
   }
-
-  const effMetar = getEffectiveMetar();
-  const singleRunwayMode = flightSim.isSingleRunwayMode();
 
   renderer.render(
     realDt,
@@ -1428,15 +1144,11 @@ function tick(now: number): void {
       simNowDate,
       showMetro,
       showRoads,
-      showTransfers,
       showLabels,
       showWeatherFx,
       selectedEntityId,
-      discoveredEggs,
       runwayFlow: flightSim.getRunwayFlow(),
-      metar: effMetar,
-      activeTransfer,
-      singleRunwayMode,
+      metar,
     },
   );
 
@@ -1450,28 +1162,16 @@ function tick(now: number): void {
         aircraft,
         transitSim,
         renderer.getWorldViewportBounds(),
-        { showMetro, showRoads, showTransfers, selectedEntityId, activeTransfer },
+        { showMetro, showRoads, selectedEntityId },
       );
     }
 
     const telemetryOpen = hud.isTelemetryOpen();
     const telemetry =
       telemetryOpen || !cachedTelemetry ? computeHubTelemetry(aircraft) : cachedTelemetry;
-    const manualAtcMode = flightSim.isManualAtcMode();
-    const awaitingClearanceFlights = manualAtcMode
-      ? aircraft
-          .filter((a) => a.awaitingTakeoffClearance)
-          .map((a) => ({
-            id: a.id,
-            flightNumber: a.flightNumber,
-            runwayId: a.runwayId,
-            gateId: a.gateId,
-          }))
-      : [];
 
     hud.update({
-      metar: effMetar,
-      weatherOverride,
+      metar,
       runwayFlow: flightSim.getRunwayFlow(),
       timeMode,
       simSpeed,
@@ -1480,13 +1180,11 @@ function tick(now: number): void {
       isPaused,
       showMetro,
       showRoads,
-      showTransfers,
       showLabels,
       showWeatherFx,
       soundEnabled: soundscape.isEnabled(),
       immersiveMode,
       activePreset,
-      discoveredEggs,
       selected: resolveSelectedEntity(),
       followEntityId: renderer.camera.followEntityId,
       dispatchLogs: flightSim.getDispatchLogs(),
@@ -1503,10 +1201,6 @@ function tick(now: number): void {
       dataSourceConfig: liveSources.getConfig(),
       dataSourceStatus: liveSources.getStatus(),
       telemetry,
-      manualAtcMode,
-      singleRunwayMode,
-      awaitingClearanceFlights,
-      activeTransferId: activeTransfer?.id ?? null,
       flightHistogram: telemetryOpen ? getFlightHistogramCached() : cachedFlightHist?.data,
       hsrHistogram: telemetryOpen ? getHsrHistogramCached() : cachedHsrHist?.data,
     });

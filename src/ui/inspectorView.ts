@@ -1,7 +1,5 @@
 import { getShanghaiMinutesOfDay, resolveHsrLivery } from '../data/hsrTrains';
 import type { AircraftState } from '../data/provider';
-import type { TransferSuggestion } from '../data/transferHelper';
-import type { GroundServiceVehicle } from '../sim/transitSim';
 import { escapeAttr, escapeHtml } from './escapeHtml';
 import type { HudActions, HudState } from './hud';
 
@@ -49,187 +47,7 @@ export function phaseLabelZh(ac: AircraftState): string {
       return '加速起飞';
     case 'CLIMB_OUT':
       return '离场爬升';
-    case 'GO_AROUND':
-      return '复飞拉起';
   }
-}
-
-function groundServiceKindLabel(kind: GroundServiceVehicle['kind']): string {
-  switch (kind) {
-    case 'bus':
-      return '🚌 摆渡车';
-    case 'fuel':
-      return '⛽ 加油车';
-    case 'baggage':
-      return '🧳 行李牵引车';
-  }
-}
-
-function groundServiceStateLabel(st: GroundServiceVehicle['serviceState']): string {
-  switch (st) {
-    case 'SERVICING':
-      return '作业中';
-    case 'APPROACH':
-      return '驶近中';
-    case 'RETURN':
-      return '撤离中';
-    case 'PATROL':
-      return '待命';
-  }
-}
-
-function resolveTurnaroundStageIndex(ac: AircraftState): number {
-  const stage = ac.turnaroundStage ?? '';
-  if (stage.includes('撤桥') || stage.includes('撤梯') || stage.includes('顶推')) return 4;
-  if (stage.includes('登机')) return 3;
-  if (stage.includes('加油') || stage.includes('配餐') || stage.includes('行李')) return 2;
-  if (stage.includes('下机') || stage.includes('下客')) return 1;
-  if (stage.includes('对接')) return 0;
-
-  const p = ac.dwellProgress;
-  if (p < 0.14) return 0;
-  if (p < 0.32) return 1;
-  if (p < 0.62) return 2;
-  if (p < 0.88) return 3;
-  return 4;
-}
-
-function renderTurnaroundSection(
-  ac: AircraftState,
-  services: GroundServiceVehicle[],
-): string {
-  if (ac.phase !== 'PARKED' || !ac.turnaroundStage) return '';
-
-  const stageIdx = resolveTurnaroundStageIndex(ac);
-  const pct = Math.max(0, Math.min(100, Math.round(ac.dwellProgress * 100)));
-  const steps: { short: string; full: string }[] = [
-    { short: ac.hasJetbridge ? '靠桥' : '客梯', full: ac.hasJetbridge ? '廊桥对接' : '客梯车对接' },
-    { short: '下客', full: '旅客下机' },
-    { short: '保障', full: '加油/配餐/行李保障' },
-    { short: '登机', full: '旅客登机中' },
-    { short: ac.hasJetbridge ? '撤桥' : '撤梯', full: ac.hasJetbridge ? '撤桥准备顶推' : '撤梯准备顶推' },
-  ];
-
-  const stepsHtml = steps
-    .map((step, i) => {
-      const cls = i < stageIdx ? 'done' : i === stageIdx ? 'active' : '';
-      return `
-        <div class="turnaround-step ${cls}" title="${escapeAttr(step.full)}">
-          <span class="turnaround-step-bar"></span>
-          <span class="turnaround-step-label">${escapeHtml(step.short)}</span>
-        </div>
-      `;
-    })
-    .join('');
-
-  const chipsHtml =
-    services.length > 0
-      ? services
-          .map((gv) => {
-            const cls = gv.serviceState === 'SERVICING' ? 'servicing' : 'approaching';
-            return `<span class="ground-service-chip ${cls}">${escapeHtml(groundServiceKindLabel(gv.kind))} · ${escapeHtml(groundServiceStateLabel(gv.serviceState))}</span>`;
-          })
-          .join('')
-      : '<span class="ground-service-chip idle">机位保障待命</span>';
-
-  return `
-    <div class="turnaround-stage-box">
-      <div class="turnaround-stage-header">
-        <span>地勤过站 · <strong>${escapeHtml(ac.turnaroundStage)}</strong></span>
-        <span class="mono muted">${pct}%</span>
-      </div>
-      <div class="turnaround-steps" role="list" aria-label="地勤过站五阶段进度">
-        ${stepsHtml}
-      </div>
-      <div class="ground-service-chips">
-        ${chipsHtml}
-      </div>
-    </div>
-  `;
-}
-
-function renderAtcActionRow(ac: AircraftState): string {
-  const buttons: string[] = [];
-  if (ac.awaitingTakeoffClearance) {
-    buttons.push(
-      '<button type="button" class="atc-action-btn primary" id="btn-atc-clear-takeoff">✈️ 允许进跑道起飞</button>',
-    );
-  }
-  if (ac.phase === 'APPROACH') {
-    buttons.push(
-      '<button type="button" class="atc-action-btn warn" id="btn-atc-go-around">🔄 指令复飞</button>',
-    );
-  }
-  if (ac.phase === 'PARKED') {
-    buttons.push(
-      '<button type="button" class="atc-action-btn" id="btn-atc-pushback">🚜 提前顶推</button>',
-    );
-  }
-  if (buttons.length === 0) return '';
-  return `<div class="atc-action-row">${buttons.join('')}</div>`;
-}
-
-export function renderTransferSection(
-  suggestions: TransferSuggestion[],
-  showTransfers: boolean,
-  activeTransferId?: string | null,
-): string {
-  const listHtml =
-    suggestions.length > 0
-      ? suggestions
-          .map((tf) => {
-            const riskCls =
-              tf.riskLevel === 'GREEN' ? 'green' : tf.riskLevel === 'AMBER' ? 'amber' : 'rose';
-            const isActive = Boolean(activeTransferId) && activeTransferId === tf.id;
-            return `
-              <div
-                class="transfer-chip${isActive ? ' active' : ''}"
-                role="button"
-                tabindex="0"
-                data-transfer-id="${escapeAttr(tf.id)}"
-              >
-                <div style="min-width:0;flex:1;">
-                  <div style="font-size:11.5px;font-weight:700;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-                    <span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${sanitizeColor(tf.color)};flex-shrink:0;"></span>
-                    <span>${escapeHtml(tf.code)}</span>
-                    <span class="muted" style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(tf.title)}</span>
-                    <span class="risk-badge ${riskCls}">${escapeHtml(tf.riskLabel)}</span>
-                  </div>
-                  <div class="muted" style="font-size:10px;margin-top:2px;">${escapeHtml(tf.detail)}</div>
-                  <div class="muted" style="font-size:10px;margin-top:2px;">
-                    步行约 ${escapeHtml(tf.walkMin)} 分 · 建议预留 ${escapeHtml(tf.securityMin)} 分
-                  </div>
-                  <div class="muted" style="font-size:9.5px;margin-top:2px;line-height:1.35;">
-                    ${escapeHtml(tf.routeSummary)}
-                  </div>
-                </div>
-                <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex-shrink:0;">
-                  <span class="badge badge-taxi">${escapeHtml(tf.tag)}</span>
-                  <button
-                    type="button"
-                    class="transfer-route-btn${isActive ? ' active' : ''}"
-                    data-transfer-route-id="${escapeAttr(tf.id)}"
-                    title="在地图上高亮该换乘路径并放出旅客动线"
-                  >${isActive ? '模拟中' : '路线模拟'}</button>
-                </div>
-              </div>
-            `;
-          })
-          .join('')
-      : '<div class="muted" style="font-size:10.5px;">当前时段暂无近距可衔接班次</div>';
-
-  return `
-    <div class="transfer-section">
-      <div class="transfer-header">
-        <span>空铁轨换乘衔接推荐</span>
-        <div style="display:flex;align-items:center;gap:4px;">
-          ${activeTransferId ? '<button type="button" class="icon-btn" id="btn-clear-transfer-highlight">清除高亮</button>' : ''}
-          <button type="button" class="icon-btn" id="btn-insp-transfers">${showTransfers ? '隐藏通廊' : '显示换乘通廊'}</button>
-        </div>
-      </div>
-      <div class="transfer-list">${listHtml}</div>
-    </div>
-  `;
 }
 
 export class InspectorView {
@@ -240,7 +58,6 @@ export class InspectorView {
   private lastSignature = '';
   private currentAircraft: AircraftState | null = null;
   private currentFollowTargetId: string | null = null;
-  private currentTransfersById = new Map<string, TransferSuggestion>();
   private currentMetroStationKey: string | null = null;
   private currentBusHubId: string | null = null;
 
@@ -253,19 +70,6 @@ export class InspectorView {
     this.actions = actions;
     this.onOpenHubBoardFiltered = onOpenHubBoardFiltered;
     this.bindDelegatedEvents();
-  }
-
-  private activateTransferTarget(id: string | undefined): void {
-    if (!id) return;
-    const item = this.currentTransfersById.get(id);
-    if (!item) return;
-    if (item.kind === 'flight' && item.fidsRow) {
-      this.actions.onSelectFidsFlight(item.fidsRow);
-    } else if (item.kind === 'hsr' && item.trainCode) {
-      this.actions.onSelectHsrTrain(item.trainCode);
-    } else if (item.kind === 'metro' && item.lineId) {
-      this.actions.onSelectMetroLine(item.lineId);
-    }
   }
 
   private bindDelegatedEvents(): void {
@@ -286,48 +90,6 @@ export class InspectorView {
         if (this.currentAircraft) {
           this.actions.onQueryTailGps(this.currentAircraft);
         }
-        return;
-      }
-      if (target.closest('#btn-atc-clear-takeoff')) {
-        if (this.currentAircraft) {
-          this.actions.onGrantTakeoffClearance?.(this.currentAircraft.id);
-        }
-        return;
-      }
-      if (target.closest('#btn-atc-go-around')) {
-        if (this.currentAircraft) {
-          this.actions.onTriggerGoAround?.(this.currentAircraft.id);
-        }
-        return;
-      }
-      if (target.closest('#btn-atc-pushback')) {
-        if (this.currentAircraft) {
-          this.actions.onExpeditePushback?.(this.currentAircraft.id);
-        }
-        return;
-      }
-      if (target.closest('#btn-clear-transfer-highlight')) {
-        this.actions.onHighlightTransfer?.(null);
-        return;
-      }
-      if (target.closest('#btn-insp-transfers')) {
-        this.actions.onToggleTransfers();
-        return;
-      }
-
-      const routeBtn = target.closest<HTMLElement>('[data-transfer-route-id]');
-      if (routeBtn) {
-        e.stopPropagation();
-        const item = this.currentTransfersById.get(routeBtn.dataset.transferRouteId || '');
-        if (item) {
-          this.actions.onHighlightTransfer?.(item);
-        }
-        return;
-      }
-
-      const transferChip = target.closest<HTMLElement>('[data-transfer-id]');
-      if (transferChip) {
-        this.activateTransferTarget(transferChip.dataset.transferId);
         return;
       }
 
@@ -354,15 +116,6 @@ export class InspectorView {
         }
       }
     });
-
-    this.container.addEventListener('keydown', (e) => {
-      if (e.key !== 'Enter' && e.key !== ' ') return;
-      const target = e.target as HTMLElement;
-      if (target.matches('[data-transfer-id]')) {
-        e.preventDefault();
-        this.activateTransferTarget(target.dataset.transferId);
-      }
-    });
   }
 
   public render(state: HudState): void {
@@ -370,7 +123,6 @@ export class InspectorView {
     if (!selected) {
       this.currentAircraft = null;
       this.currentFollowTargetId = null;
-      this.currentTransfersById.clear();
       this.currentMetroStationKey = null;
       this.currentBusHubId = null;
       if (this.lastSignature !== '') {
@@ -390,20 +142,12 @@ export class InspectorView {
       const isFollowing = state.followEntityId === ac.id;
       const gpsMatch = state.lastTailGps?.aircraftId === ac.id ? state.lastTailGps : null;
       const isLoadingGps = state.gpsLoadingId === ac.id;
-      const simMinBucket = Math.floor(getShanghaiMinutesOfDay(state.simNowDate) / 5);
-      const services =
-        ac.phase === 'PARKED' ? (this.actions.onGetGroundServices?.(ac.id) ?? []) : [];
-      const serviceSig = services.map((gv) => `${gv.id}:${gv.serviceState}`).join(',');
-      const dwellBucket = ac.phase === 'PARKED' ? Math.round(ac.dwellProgress * 20) : 0;
-      const activeTransferId = state.activeTransferId ?? null;
+      const hdgDeg = ((Math.round(ac.heading) % 360) + 360) % 360;
+      const hdgStr = `${String(hdgDeg).padStart(3, '0')}°`;
 
-      const sig = `ac:${ac.id}:${ac.phase}:${ac.altitudeFt}:${ac.speedKt}:${isFollowing}:${isLoadingGps}:${ac.liveGpsUpdatedAt ?? ''}:${state.showTransfers}:${simMinBucket}:${ac.turnaroundStage ?? ''}:${dwellBucket}:${Boolean(ac.awaitingTakeoffClearance)}:${ac.goAroundCount ?? 0}:${serviceSig}:${activeTransferId ?? ''}`;
+      const sig = `ac:${ac.id}:${ac.phase}:${ac.altitudeFt}:${ac.speedKt}:${hdgDeg}:${ac.runwayId}:${isFollowing}:${isLoadingGps}:${ac.liveGpsUpdatedAt ?? ''}:${ac.myFlownCount ?? 0}:${ac.myLastFlownDate ?? ''}`;
       if (sig === this.lastSignature) return;
       this.lastSignature = sig;
-
-      const transfers = this.actions.onGetTransfersForAircraft(ac);
-      this.currentTransfersById = new Map(transfers.map((t) => [t.id, t]));
-      const tfHtml = renderTransferSection(transfers, state.showTransfers, activeTransferId);
 
       const liveryBadge = ac.isC919Special
         ? '<span class="badge badge-c919">C919</span>'
@@ -417,15 +161,24 @@ export class InspectorView {
                 ? '<span class="badge badge-c919">公务机</span>'
                 : '';
 
-      const goAroundBadge =
-        ac.goAroundCount && ac.goAroundCount > 0
-          ? `<span class="badge badge-hsr" title="复飞次数">复飞 ×${escapeHtml(ac.goAroundCount)}</span>`
+      const callsignHtml =
+        ac.callsign && ac.callsign !== ac.flightNumber
+          ? `<span class="muted mono" style="font-size:11px;font-weight:500;">${escapeHtml(ac.callsign)}</span>`
+          : '';
+
+      const flownBar =
+        ac.myFlownCount && ac.myFlownCount > 0
+          ? `<div class="flown-footprint-bar">✦ 我的飞行足迹 · 曾乘坐 <strong>${escapeHtml(ac.myFlownCount)}</strong> 次${ac.myLastFlownDate ? ` · 最近 ${escapeHtml(ac.myLastFlownDate)}` : ''}</div>`
           : '';
 
       const gateDisp = ac.boardGate
         ? `${ac.terminal} · ${ac.boardGate}口 (${ac.standGate || ac.gateId}位)`
         : `${ac.terminal}-${ac.gateId}`;
-      const ageStr = ac.aircraftAge !== undefined ? ` · 机龄${ac.aircraftAge}年` : '';
+
+      const metaParts: string[] = [];
+      if (ac.genericModel) metaParts.push(ac.genericModel);
+      if (ac.aircraftAge !== undefined) metaParts.push(`机龄${ac.aircraftAge}年`);
+      if (ac.ontimeRate) metaParts.push(`准点率 ${ac.ontimeRate}`);
 
       const safePicUrl = gpsMatch ? sanitizeImageUrl(gpsMatch.loc.pic) : null;
       const gpsBlock = gpsMatch
@@ -438,48 +191,46 @@ export class InspectorView {
           </div>`
         : '';
 
-      const turnaroundHtml = renderTurnaroundSection(ac, services);
-      const atcActionsHtml = renderAtcActionRow(ac);
-
       this.container.innerHTML = `
         <div class="card">
           <div class="card-header">
             <div class="card-title" style="flex-wrap:wrap;">
               <span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${sanitizeColor(ac.airline.tailAccent)};"></span>
-              <span>${escapeHtml(ac.flightNumber)} · ${escapeHtml(ac.airline.nameZh)}</span>
+              <span>${escapeHtml(ac.flightNumber)}</span>
+              ${callsignHtml}
+              <span>· ${escapeHtml(ac.airline.nameZh)}</span>
               ${liveryBadge}
-              ${goAroundBadge}
             </div>
             <div style="display:flex;gap:4px;">
-              <button type="button" class="icon-btn" id="btn-follow">${isFollowing ? '取消追踪' : '追踪镜头'}</button>
+              <button type="button" class="icon-btn" id="btn-follow">${isFollowing ? '取消跟随' : '跟随视角'}</button>
               <button type="button" class="icon-btn" id="btn-close-insp">✕</button>
             </div>
           </div>
+          ${flownBar}
           <div class="muted" style="font-size:11px;margin-bottom:4px;">
             ${escapeHtml(ac.originCity)} (${escapeHtml(ac.originIata)}) → ${escapeHtml(ac.destCity)} (${escapeHtml(ac.destIata)})${ac.checkinZone ? ` · ${escapeHtml(ac.checkinZone)}` : ''}
           </div>
-          ${ac.genericModel ? `<div class="muted" style="font-size:10.5px;margin-bottom:4px;">${escapeHtml(ac.genericModel)}${escapeHtml(ageStr)}${ac.ontimeRate ? ` · 准点率 ${escapeHtml(ac.ontimeRate)}` : ''}</div>` : ''}
+          ${metaParts.length > 0 ? `<div class="muted" style="font-size:10.5px;margin-bottom:4px;">${escapeHtml(metaParts.join(' · '))}</div>` : ''}
           ${ac.delayReason ? `<div style="font-size:11px;color:#fb7185;margin-bottom:4px;">⚠ ${escapeHtml(ac.delayReason)}</div>` : ''}
           ${ac.specialNote ? `<div style="font-size:11px;color:#fbbf24;margin-bottom:6px;">★ ${escapeHtml(ac.specialNote)}</div>` : ''}
           <div class="grid-2">
             <div class="kv"><div class="kv-label">机型 / 注册号</div><div class="kv-val mono">${escapeHtml(ac.model)} · ${escapeHtml(ac.registration)}</div></div>
             <div class="kv"><div class="kv-label">当前状态</div><div class="kv-val">${escapeHtml(phaseLabelZh(ac))}</div></div>
-            <div class="kv"><div class="kv-label">登机口 / 机位</div><div class="kv-val mono">${escapeHtml(gateDisp)}</div></div>
-            <div class="kv"><div class="kv-label">高度 / 地速</div><div class="kv-val mono">${escapeHtml(ac.altitudeFt)} ft · ${escapeHtml(ac.speedKt)} kt</div></div>
+            <div class="kv"><div class="kv-label">航站楼 / 登机口</div><div class="kv-val mono">${escapeHtml(gateDisp)}</div></div>
+            <div class="kv"><div class="kv-label">跑道</div><div class="kv-val mono">${escapeHtml(ac.runwayId || '--')}</div></div>
+            <div class="kv"><div class="kv-label">高度 / 速度</div><div class="kv-val mono">${escapeHtml(ac.altitudeFt)} ft · ${escapeHtml(ac.speedKt)} kt</div></div>
+            <div class="kv"><div class="kv-label">航向</div><div class="kv-val mono">${escapeHtml(hdgStr)}</div></div>
             ${gpsBlock}
           </div>
-          ${turnaroundHtml}
-          ${atcActionsHtml}
           ${
             ac.rawAnum
               ? `<div style="margin-top:8px;display:flex;justify-content:flex-end;">
                   <button type="button" class="icon-btn" id="btn-tail-gps" ${isLoadingGps ? 'disabled' : ''}>
-                    ${isLoadingGps ? '查询实时 GPS 中...' : '📡 查实时 GPS 位置与实拍图'}
+                    ${isLoadingGps ? '查询实时位置中...' : '📡 查实时位置'}
                   </button>
                 </div>`
               : ''
           }
-          ${tfHtml}
         </div>
       `;
       return;
@@ -493,15 +244,9 @@ export class InspectorView {
       this.currentBusHubId = null;
 
       const isFollowing = state.followEntityId === tr.id;
-      const simMinBucket = Math.floor(getShanghaiMinutesOfDay(state.simNowDate) / 5);
-      const activeTransferId = state.activeTransferId ?? null;
-      const sig = `hsr:${tr.id}:${tr.trainNo}:${tr.status}:${Math.round(tr.speedKmh)}:${isFollowing}:${state.showTransfers}:${simMinBucket}:${activeTransferId ?? ''}`;
+      const sig = `hsr:${tr.id}:${tr.trainNo}:${tr.status}:${Math.round(tr.speedKmh)}:${isFollowing}`;
       if (sig === this.lastSignature) return;
       this.lastSignature = sig;
-
-      const transfers = this.actions.onGetTransfersForHsr(tr);
-      this.currentTransfersById = new Map(transfers.map((t) => [t.id, t]));
-      const tfHtml = renderTransferSection(transfers, state.showTransfers, activeTransferId);
 
       const stLabel =
         tr.status === 'BOARDING'
@@ -537,7 +282,7 @@ export class InspectorView {
               <span>${escapeHtml(tr.trainNo)} 次</span>
             </div>
             <div style="display:flex;gap:4px;">
-              <button type="button" class="icon-btn" id="btn-follow">${isFollowing ? '取消追踪' : '追踪镜头'}</button>
+              <button type="button" class="icon-btn" id="btn-follow">${isFollowing ? '取消跟随' : '跟随视角'}</button>
               <button type="button" class="icon-btn" id="btn-close-insp">✕</button>
             </div>
           </div>
@@ -549,9 +294,8 @@ export class InspectorView {
             <div class="kv"><div class="kv-label">场别 / 站台 / 检票</div><div class="kv-val mono">${escapeHtml(yardLabel)} · ${escapeHtml(tr.platform)} (${escapeHtml(tr.gate)})</div></div>
             <div class="kv"><div class="kv-label">运行速度</div><div class="kv-val mono">${escapeHtml(Math.round(tr.speedKmh))} km/h</div></div>
             <div class="kv"><div class="kv-label">当前状态</div><div class="kv-val">${escapeHtml(stLabel)}</div></div>
-            <div class="kv"><div class="kv-label">时刻 / 编组</div><div class="kv-val mono">${escapeHtml(tr.schedTimeStr || '--:--')} · ${escapeHtml(tr.carCount)}节</div></div>
+            <div class="kv"><div class="kv-label">计划时刻 / 编组</div><div class="kv-val mono">${escapeHtml(tr.schedTimeStr || '--:--')} · ${escapeHtml(tr.carCount)}节</div></div>
           </div>
-          ${tfHtml}
         </div>
       `;
       return;
@@ -561,7 +305,6 @@ export class InspectorView {
       const m = selected.train;
       this.currentAircraft = null;
       this.currentFollowTargetId = m.id;
-      this.currentTransfersById.clear();
       this.currentMetroStationKey = null;
       this.currentBusHubId = null;
 
@@ -581,7 +324,7 @@ export class InspectorView {
               <span class="badge ${m.isSuburbanEmu ? 'badge-takeoff' : 'badge-taxi'}">${escapeHtml(m.trainTypeLabel || `${m.carCount}节编组`)}</span>
             </div>
             <div style="display:flex;gap:4px;">
-              <button type="button" class="icon-btn" id="btn-follow">${isFollowing ? '取消追踪' : '追踪镜头'}</button>
+              <button type="button" class="icon-btn" id="btn-follow">${isFollowing ? '取消跟随' : '跟随视角'}</button>
               <button type="button" class="icon-btn" id="btn-close-insp">✕</button>
             </div>
           </div>
@@ -599,7 +342,6 @@ export class InspectorView {
       const b = selected.bus;
       this.currentAircraft = null;
       this.currentFollowTargetId = b.id;
-      this.currentTransfersById.clear();
       this.currentMetroStationKey = null;
       this.currentBusHubId = null;
 
@@ -623,7 +365,7 @@ export class InspectorView {
               ${badge}
             </div>
             <div style="display:flex;gap:4px;">
-              <button type="button" class="icon-btn" id="btn-follow">${isFollowing ? '取消追踪' : '追踪镜头'}</button>
+              <button type="button" class="icon-btn" id="btn-follow">${isFollowing ? '取消跟随' : '跟随视角'}</button>
               <button type="button" class="icon-btn" id="btn-close-insp">✕</button>
             </div>
           </div>
@@ -642,7 +384,6 @@ export class InspectorView {
       const st = selected.station;
       this.currentAircraft = null;
       this.currentFollowTargetId = null;
-      this.currentTransfersById.clear();
       this.currentMetroStationKey = st.stationKey;
       this.currentBusHubId = null;
 
@@ -702,79 +443,53 @@ export class InspectorView {
       return;
     }
 
-    if (selected.kind === 'bus_station') {
-      const hub = selected.hub;
-      this.currentAircraft = null;
-      this.currentFollowTargetId = null;
-      this.currentTransfersById.clear();
-      this.currentMetroStationKey = null;
-      this.currentBusHubId = hub.id;
-
-      const simMin = getShanghaiMinutesOfDay(state.simNowDate);
-      const sig = `bus_st:${hub.id}:${simMin}:${state.isPaused}`;
-      if (sig === this.lastSignature) return;
-      this.lastSignature = sig;
-
-      const rows = this.actions.onGetBusRows().filter((r) => r.hubId === hub.id);
-      const opCount = rows.filter((r) => r.operating).length;
-      const hhmm = `${String(Math.floor(simMin / 60)).padStart(2, '0')}:${String(simMin % 60).padStart(2, '0')}`;
-
-      this.container.innerHTML = `
-        <div class="card">
-          <div class="card-header">
-            <div class="card-title">
-              <span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${sanitizeColor(hub.color)};"></span>
-              <span>🚌 ${escapeHtml(hub.name)}</span>
-            </div>
-            <button type="button" class="icon-btn" id="btn-close-insp">✕</button>
-          </div>
-          <div class="muted" style="font-size:11px;">上海时间 ${escapeHtml(hhmm)} · 共 ${escapeHtml(rows.length)} 条线路（${escapeHtml(opCount)} 条运营中）· 点击发车并开启路网</div>
-          <div class="station-timetable-list">
-            ${rows
-              .map(
-                (r) => `
-              <button type="button" class="station-tt-row" data-st-bus-route="${escapeAttr(r.id)}">
-                <div style="min-width:0;">
-                  <div style="font-size:11.5px;font-weight:700;display:flex;align-items:center;gap:5px;">
-                    <span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${sanitizeColor(r.color)};flex-shrink:0;"></span>
-                    <span>${escapeHtml(r.routeNo)}</span>
-                    <span class="muted" style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">往 ${escapeHtml(r.terminus)}</span>
-                  </div>
-                  <div class="muted" style="font-size:10px;margin-top:2px;">${escapeHtml(r.bayLabel)} · 首${escapeHtml(r.firstTrain)} 末${escapeHtml(r.lastTrain)} · 间隔${escapeHtml(r.headwayMin)}分 · ${escapeHtml(r.fare)}</div>
-                </div>
-                <span class="fids-status ${sanitizeTone(r.statusTone)}" style="flex-shrink:0;">${escapeHtml(r.statusZh)}</span>
-              </button>
-            `,
-              )
-              .join('')}
-          </div>
-          <div style="margin-top:8px;display:flex;justify-content:flex-end;">
-            <button type="button" class="icon-btn" id="btn-open-bus-fids">在枢纽大屏查看完整时刻表</button>
-          </div>
-        </div>
-      `;
-      return;
-    }
-
-    const egg = selected.egg;
+    const hub = selected.hub;
     this.currentAircraft = null;
     this.currentFollowTargetId = null;
-    this.currentTransfersById.clear();
     this.currentMetroStationKey = null;
-    this.currentBusHubId = null;
+    this.currentBusHubId = hub.id;
 
-    const sig = `egg:${egg.id}`;
+    const simMin = getShanghaiMinutesOfDay(state.simNowDate);
+    const sig = `bus_st:${hub.id}:${simMin}:${state.isPaused}`;
     if (sig === this.lastSignature) return;
     this.lastSignature = sig;
+
+    const rows = this.actions.onGetBusRows().filter((r) => r.hubId === hub.id);
+    const opCount = rows.filter((r) => r.operating).length;
+    const hhmm = `${String(Math.floor(simMin / 60)).padStart(2, '0')}:${String(simMin % 60).padStart(2, '0')}`;
 
     this.container.innerHTML = `
       <div class="card">
         <div class="card-header">
-          <div class="card-title">✨ 彩蛋发现 · ${escapeHtml(egg.title)}</div>
+          <div class="card-title">
+            <span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${sanitizeColor(hub.color)};"></span>
+            <span>🚌 ${escapeHtml(hub.name)}</span>
+          </div>
           <button type="button" class="icon-btn" id="btn-close-insp">✕</button>
         </div>
-        <div style="font-size:11px;color:#fbbf24;margin-bottom:6px;">${escapeHtml(egg.subtitle)}</div>
-        <div style="font-size:12px;line-height:1.5;color:#cbd5e1;">${escapeHtml(egg.description)}</div>
+        <div class="muted" style="font-size:11px;">上海时间 ${escapeHtml(hhmm)} · 共 ${escapeHtml(rows.length)} 条线路（${escapeHtml(opCount)} 条运营中）· 点击发车并开启路网</div>
+        <div class="station-timetable-list">
+          ${rows
+            .map(
+              (r) => `
+            <button type="button" class="station-tt-row" data-st-bus-route="${escapeAttr(r.id)}">
+              <div style="min-width:0;">
+                <div style="font-size:11.5px;font-weight:700;display:flex;align-items:center;gap:5px;">
+                  <span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${sanitizeColor(r.color)};flex-shrink:0;"></span>
+                  <span>${escapeHtml(r.routeNo)}</span>
+                  <span class="muted" style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">往 ${escapeHtml(r.terminus)}</span>
+                </div>
+                <div class="muted" style="font-size:10px;margin-top:2px;">${escapeHtml(r.bayLabel)} · 首${escapeHtml(r.firstTrain)} 末${escapeHtml(r.lastTrain)} · 间隔${escapeHtml(r.headwayMin)}分 · ${escapeHtml(r.fare)}</div>
+              </div>
+              <span class="fids-status ${sanitizeTone(r.statusTone)}" style="flex-shrink:0;">${escapeHtml(r.statusZh)}</span>
+            </button>
+          `,
+            )
+            .join('')}
+        </div>
+        <div style="margin-top:8px;display:flex;justify-content:flex-end;">
+          <button type="button" class="icon-btn" id="btn-open-bus-fids">在枢纽大屏查看完整时刻表</button>
+        </div>
       </div>
     `;
   }

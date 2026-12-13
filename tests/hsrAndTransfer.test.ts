@@ -1,30 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { AIRLINES } from '../src/data/airlines';
+import sampleAohTrainsJson from '../data/sample-aoh-trains-lite.json';
+import sampleShaFlightsJson from '../data/sample-sha-flights.json';
 import {
-  FALLBACK_AOH_TRAINS,
+  getActiveBusScheduledTrips,
+  getBusBoardRows,
+  HONGQIAO_BUS_ROUTES,
+  type BusHubId,
+} from '../src/data/busSchedule';
+import {
   matchesTrainCode,
   resolveHsrLivery,
   splitTrainCodes,
+  type AohTimetableSnapshot,
 } from '../src/data/hsrTrains';
-import { getMetroStationBoard } from '../src/data/metroSchedule';
-import type { AircraftState } from '../src/data/provider';
-import type { FidsFlightRow } from '../src/data/schedule';
-import {
-  findTransfersForAircraft,
-  findTransfersForHsr,
-  type TransferSuggestion,
-} from '../src/data/transferHelper';
-import type { HsrTrain } from '../src/sim/transitSim';
-
-const VALID_RISK_LEVELS = new Set<TransferSuggestion['riskLevel']>(['GREEN', 'AMBER', 'ROSE']);
-
-function assertValidTransferSuggestion(item: TransferSuggestion): void {
-  expect(item.walkMin).toBeGreaterThan(0);
-  expect(item.securityMin).toBeGreaterThan(0);
-  expect(VALID_RISK_LEVELS.has(item.riskLevel)).toBe(true);
-  expect(item.corridorPoints.length).toBeGreaterThanOrEqual(2);
-  expect(item.routeSummary.trim().length).toBeGreaterThan(0);
-}
+import type { VariFlightShaResponse } from '../src/data/variflight';
 
 describe('HSR train code utilities & livery resolution', () => {
   it('splits single and cross-line dual train codes cleanly', () => {
@@ -66,189 +55,124 @@ describe('HSR train code utilities & livery resolution', () => {
   });
 });
 
-describe('Air-Rail & Metro transfer recommendations', () => {
-  // 2026-12-07 09:00 Asia/Shanghai (UTC+8) -> 540 min of day
-  const morningShanghai = new Date('2026-12-07T01:00:00.000Z');
-  const metroBoard = getMetroStationBoard(morningShanghai);
+describe('Hongqiao bus hub expansion & road density cap', () => {
+  it('covers at least 36 unique bus routes across EAST_HUB, WEST_HUB, and T1_STOP', () => {
+    expect(HONGQIAO_BUS_ROUTES.length).toBeGreaterThanOrEqual(36);
 
-  const sampleAircraft: AircraftState = {
-    id: 'ac-test-1',
-    callsign: 'CES9191',
-    flightNumber: 'MU9191',
-    registration: 'B-919A',
-    model: 'C919',
-    airline: AIRLINES[0],
-    originIata: 'PEK',
-    originCity: '北京首都',
-    destIata: 'SHA',
-    destCity: '上海虹桥',
-    gateId: '228',
-    terminal: 'T2',
-    phase: 'PARKED',
-    x: -780,
-    y: -120,
-    heading: 270,
-    altitudeFt: 0,
-    speedKt: 0,
-    speedMs: 0,
-    isC919Special: true,
-    runwayId: '36R',
-    dwellProgress: 0.2,
-    hasJetbridge: true,
-    jetbridgeExtend: 1,
-  };
+    const ids = HONGQIAO_BUS_ROUTES.map((r) => r.id);
+    expect(new Set(ids).size).toBe(HONGQIAO_BUS_ROUTES.length);
 
-  const sampleTrain: HsrTrain = {
-    id: 'hsr-test-1',
-    trainNo: 'G7008',
-    model: 'CR400BF',
-    route: '南京南 → 上海虹桥',
-    trackIndex: 6,
-    platform: '6站台',
-    direction: 'SOUTH',
-    progress: 0.5,
-    speedKmh: 0,
-    status: 'BOARDING',
-    dwellRemainingSec: 120,
-    x: -1700,
-    y: -220,
-    heading: 180,
-    carCount: 8,
-    emuModel: 'CR400BF',
-    emuNos: ['CR400BF-5033'],
-    startStation: '南京南',
-    endStation: '上海虹桥',
-    yard: 'HIGH_SPEED',
-    gate: '6A/6B',
-    schedTimeStr: '09:30',
-  };
-
-  const sampleFidsRows: FidsFlightRow[] = [
-    {
-      scheduleId: 'flt-dep-t2',
-      flightNumber: 'MU5101',
-      airlineIata: 'MU',
-      airlineNameZh: '中国东方航空',
-      tailAccent: '#C8102E',
-      model: 'A320',
-      registration: 'B-8231',
-      direction: 'DEP',
-      counterpartIata: 'PEK',
-      counterpartCity: '北京首都',
-      terminal: 'T2',
-      gateId: '228',
-      checkinZone: 'T2-B',
-      schedTimeStr: '10:35',
-      estTimeStr: '10:35',
-      statusZh: '开放值机',
-      statusTone: 'cyan',
-    },
-    {
-      scheduleId: 'flt-dep-t1',
-      flightNumber: '9C8901',
-      airlineIata: '9C',
-      airlineNameZh: '春秋航空',
-      tailAccent: '#008C45',
-      model: 'A320',
-      registration: 'B-8881',
-      direction: 'DEP',
-      counterpartIata: 'XMN',
-      counterpartCity: '厦门',
-      terminal: 'T1',
-      gateId: '109',
-      checkinZone: 'T1-A',
-      schedTimeStr: '11:05',
-      estTimeStr: '11:05',
-      statusZh: '计划准点',
-      statusTone: 'slate',
-    },
-    {
-      scheduleId: 'flt-dep-cancelled',
-      flightNumber: 'CA1502',
-      airlineIata: 'CA',
-      airlineNameZh: '中国国际航空',
-      tailAccent: '#C8102E',
-      model: 'B777',
-      registration: 'B-2035',
-      direction: 'DEP',
-      counterpartIata: 'PEK',
-      counterpartCity: '北京首都',
-      terminal: 'T2',
-      gateId: '230',
-      checkinZone: 'T2-C',
-      schedTimeStr: '10:50',
-      estTimeStr: '10:50',
-      statusZh: '取消',
-      statusTone: 'rose',
-    },
-    {
-      scheduleId: 'flt-arr-ignored',
-      flightNumber: 'FM9102',
-      airlineIata: 'FM',
-      airlineNameZh: '上海航空',
-      tailAccent: '#C8102E',
-      model: 'B737',
-      registration: 'B-5123',
-      direction: 'ARR',
-      counterpartIata: 'CAN',
-      counterpartCity: '广州',
-      terminal: 'T2',
-      gateId: '234',
-      checkinZone: 'T2-D',
-      schedTimeStr: '10:40',
-      estTimeStr: '10:40',
-      statusZh: '计划准点',
-      statusTone: 'slate',
-    },
-  ];
-
-  it('finds valid HSR and metro transfer suggestions for an arriving aircraft', () => {
-    const suggestions = findTransfersForAircraft(
-      sampleAircraft,
-      FALLBACK_AOH_TRAINS,
-      metroBoard,
-      morningShanghai,
-    );
-
-    expect(suggestions.length).toBeGreaterThanOrEqual(2);
-    expect(suggestions.some((s) => s.kind === 'hsr')).toBe(true);
-    expect(suggestions.some((s) => s.kind === 'metro')).toBe(true);
-
-    for (const s of suggestions) {
-      assertValidTransferSuggestion(s);
+    const counts: Record<BusHubId, number> = {
+      EAST_HUB: 0,
+      WEST_HUB: 0,
+      T1_STOP: 0,
+    };
+    for (const route of HONGQIAO_BUS_ROUTES) {
+      counts[route.hubId] += 1;
+      expect(route.routeNo.trim().length).toBeGreaterThan(0);
+      expect(route.terminus.trim().length).toBeGreaterThan(0);
+      expect(route.headwayMin).toBeGreaterThan(0);
     }
 
-    // Also verify T1 terminal pathing works cleanly
-    const t1Suggestions = findTransfersForAircraft(
-      { ...sampleAircraft, terminal: 'T1', gateId: '109' },
-      FALLBACK_AOH_TRAINS,
-      metroBoard,
-      morningShanghai,
-    );
-    expect(t1Suggestions.length).toBeGreaterThanOrEqual(2);
-    for (const s of t1Suggestions) {
-      assertValidTransferSuggestion(s);
-    }
+    expect(counts.EAST_HUB).toBeGreaterThanOrEqual(8);
+    expect(counts.WEST_HUB).toBeGreaterThanOrEqual(15);
+    expect(counts.T1_STOP).toBeGreaterThanOrEqual(5);
   });
 
-  it('finds valid departure flight and metro transfers for an HSR train while excluding cancelled/ARR flights', () => {
-    const suggestions = findTransfersForHsr(
-      sampleTrain,
-      sampleFidsRows,
-      metroBoard,
-      morningShanghai,
-    );
+  it('returns full bus board rows and caps active scheduled bus trips to at most 16', () => {
+    const peakTimes = [
+      new Date('2026-12-07T00:00:00.000Z'), // 08:00 Shanghai
+      new Date('2026-12-07T02:00:00.000Z'), // 10:00 Shanghai
+      new Date('2026-12-07T06:00:00.000Z'), // 14:00 Shanghai
+      new Date('2026-12-07T10:00:00.000Z'), // 18:00 Shanghai
+    ];
+    const corridorLengthsM = [2400, 2200, 2500, 2100, 2300];
+    const pickRoadIdx = (hubId: BusHubId, routeIdx: number): number => {
+      if (hubId === 'EAST_HUB') return routeIdx % 2;
+      if (hubId === 'WEST_HUB') return 2 + (routeIdx % 2);
+      return 4;
+    };
 
-    const flightTransfers = suggestions.filter((s) => s.kind === 'flight');
-    const metroTransfers = suggestions.filter((s) => s.kind === 'metro');
+    for (const ts of peakTimes) {
+      const boardRows = getBusBoardRows(ts);
+      expect(boardRows.length).toBe(HONGQIAO_BUS_ROUTES.length);
 
-    expect(flightTransfers.map((f) => f.code)).toEqual(['MU5101', '9C8901']);
-    expect(flightTransfers.some((f) => f.code === 'CA1502')).toBe(false);
-    expect(flightTransfers.some((f) => f.code === 'FM9102')).toBe(false);
-    expect(metroTransfers.length).toBeGreaterThanOrEqual(1);
-
-    for (const s of suggestions) {
-      assertValidTransferSuggestion(s);
+      const activeTrips = getActiveBusScheduledTrips(ts, corridorLengthsM, pickRoadIdx);
+      expect(activeTrips.length).toBeGreaterThan(0);
+      expect(activeTrips.length).toBeLessThanOrEqual(16);
     }
+
+    // Overnight window also returns all routes on the board without exceeding road cap
+    const overnight = new Date('2026-12-07T16:30:00.000Z'); // 00:30 Shanghai
+    expect(getBusBoardRows(overnight).length).toBe(HONGQIAO_BUS_ROUTES.length);
+    expect(getActiveBusScheduledTrips(overnight, corridorLengthsM, pickRoadIdx).length).toBeLessThanOrEqual(16);
+  });
+});
+
+describe('User flight footprint dataset (sample-sha-flights.json)', () => {
+  it('contains 853 flights with exactly 173 flown records and new cities DLU and LZH', () => {
+    const dataset = sampleShaFlightsJson as unknown as VariFlightShaResponse;
+
+    expect(dataset.count).toBe(853);
+    expect(dataset.flights).toHaveLength(853);
+
+    const flownFlights = dataset.flights.filter(
+      (f) => typeof f.myFlownCount === 'number' && f.myFlownCount > 0,
+    );
+    expect(flownFlights).toHaveLength(173);
+    for (const rec of flownFlights) {
+      expect(typeof rec.myLastFlownDate).toBe('string');
+      expect(rec.myLastFlownDate!.trim().length).toBeGreaterThan(0);
+    }
+
+    const dluFlights = dataset.flights.filter((f) => f.depCode === 'DLU' || f.arrCode === 'DLU');
+    const lzhFlights = dataset.flights.filter((f) => f.depCode === 'LZH' || f.arrCode === 'LZH');
+    expect(dluFlights.length).toBeGreaterThan(0);
+    expect(lzhFlights.length).toBeGreaterThan(0);
+    expect(dluFlights.some((f) => f.depCity.includes('大理') || f.arrCity.includes('大理'))).toBe(
+      true,
+    );
+    expect(lzhFlights.some((f) => f.depCity.includes('柳州') || f.arrCity.includes('柳州'))).toBe(
+      true,
+    );
+  });
+});
+
+describe('12306 daily refreshed HSR snapshot (sample-aoh-trains-lite.json)', () => {
+  it('has >= 500 deduplicated trains with valid yard/track/gate and > 200 real emuNos', () => {
+    const snapshot = sampleAohTrainsJson as unknown as AohTimetableSnapshot;
+
+    expect(snapshot.totalCount).toBeGreaterThanOrEqual(500);
+    expect(snapshot.trains).toHaveLength(snapshot.totalCount);
+
+    const seenFullCodes = new Set<string>();
+    const seenSplitCodes = new Set<string>();
+    const validYards = new Set(['HIGH_SPEED', 'COMPREHENSIVE']);
+    let withRealEmuCount = 0;
+
+    for (const train of snapshot.trains) {
+      expect(seenFullCodes.has(train.trainCode)).toBe(false);
+      seenFullCodes.add(train.trainCode);
+
+      const parts = splitTrainCodes(train.trainCode);
+      expect(parts.length).toBeGreaterThanOrEqual(1);
+      for (const part of parts) {
+        expect(seenSplitCodes.has(part)).toBe(false);
+        seenSplitCodes.add(part);
+      }
+
+      expect(validYards.has(train.yard)).toBe(true);
+      expect(Number.isInteger(train.track)).toBe(true);
+      expect(train.track).toBeGreaterThanOrEqual(1);
+      expect(train.track).toBeLessThanOrEqual(30);
+      expect(typeof train.gate).toBe('string');
+      expect(train.gate.trim().length).toBeGreaterThan(0);
+
+      if (Array.isArray(train.emuNos) && train.emuNos.length > 0) {
+        withRealEmuCount += 1;
+      }
+    }
+
+    expect(withRealEmuCount).toBeGreaterThan(200);
   });
 });

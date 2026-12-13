@@ -16,8 +16,6 @@ export interface TelemetryRenderData extends HubTelemetrySnapshot {
   flightHistogram: FlightHourBucket[];
   hsrHistogram: HsrHourBucket[];
   currentHour: number;
-  manualAtcMode: boolean;
-  singleRunwayMode: boolean;
 }
 
 function clampPct(occupied: number, total: number): number {
@@ -32,24 +30,14 @@ function barHeightPct(value: number, maxVal: number): number {
 
 /**
  * Render the AOC hub telemetry popover HTML including KPIs, stand occupancy bars,
- * 24-hour aviation/HSR tide histogram, 16-track heatmap, and Mini ATC drill toggles.
+ * 24-hour aviation/HSR tide histogram, and 16-track heatmap.
  */
 export function renderTelemetryHtml(data: TelemetryRenderData): string {
   const isNorth = data.runwayFlow === 'NORTH_36';
-  const flowBadge = data.singleRunwayMode
-    ? isNorth
-      ? '36L 混合'
-      : '18R 混合'
-    : isNorth
-      ? 'NORTH 36'
-      : 'SOUTH 18';
-  const flowDesc = data.singleRunwayMode
-    ? isNorth
-      ? '单跑道混合演练 · 36L 起降共用'
-      : '单跑道混合演练 · 18R 起降共用'
-    : isNorth
-      ? '向北运行 · 36L起飞 / 36R降落'
-      : '向南运行 · 18R起飞 / 18L降落';
+  const flowBadge = isNorth ? 'NORTH 36' : 'SOUTH 18';
+  const flowDesc = isNorth
+    ? '向北运行 · 36L起飞 / 36R降落'
+    : '向南运行 · 18R起飞 / 18L降落';
 
   const flightByHour = new Map<number, FlightHourBucket>();
   for (const b of data.flightHistogram) {
@@ -118,7 +106,7 @@ export function renderTelemetryHtml(data: TelemetryRenderData): string {
   return `
     <div class="card-header" style="margin-bottom:6px;">
       <div class="card-title">虹桥枢纽 AOC 运行态势</div>
-      <span class="badge ${data.singleRunwayMode ? 'badge-c919' : 'badge-takeoff'}">${escapeHtml(flowBadge)}</span>
+      <span class="badge badge-takeoff">${escapeHtml(flowBadge)}</span>
     </div>
     <div class="muted" style="font-size:10.5px;margin-bottom:8px;">${escapeHtml(flowDesc)}</div>
 
@@ -155,30 +143,6 @@ export function renderTelemetryHtml(data: TelemetryRenderData): string {
     <div style="font-size:11px;font-weight:600;margin-top:8px;">虹桥站 16 股道实时占用（绿停靠 · 蓝进站 · 橙出站）</div>
     <div class="track-heat-grid">
       ${trackCellsHtml}
-    </div>
-
-    <div class="atc-drill-section">
-      <div class="atc-drill-title">Mini ATC 调度演练</div>
-      <div class="atc-drill-controls">
-        <button
-          type="button"
-          class="atc-toggle-btn${data.manualAtcMode ? ' active' : ''}"
-          id="btn-toggle-atc-mode"
-          aria-pressed="${data.manualAtcMode ? 'true' : 'false'}"
-        >
-          <span>🛫 手动起飞放行</span>
-          <span class="mono atc-state-tag">${data.manualAtcMode ? '开启' : '关闭'}</span>
-        </button>
-        <button
-          type="button"
-          class="atc-toggle-btn${data.singleRunwayMode ? ' active' : ''}"
-          id="btn-toggle-single-rwy"
-          aria-pressed="${data.singleRunwayMode ? 'true' : 'false'}"
-        >
-          <span>🛬 单跑道混合演练</span>
-          <span class="mono atc-state-tag">${data.singleRunwayMode ? '开启' : '关闭'}</span>
-        </button>
-      </div>
     </div>
   `;
 }

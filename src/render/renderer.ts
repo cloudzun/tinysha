@@ -13,7 +13,6 @@ import type {
 import {
   APRONS,
   BUS_HUBS,
-  EASTER_EGGS,
   HIGHWAYS,
   METRO_LINES,
   METRO_STATIONS,
@@ -24,20 +23,14 @@ import {
   RAIL_TRACKS,
   RUNWAYS,
   TRAFFIC_LIGHTS,
-  TRANSFER_CORRIDORS,
   type BusHubSpec,
-  type EasterEggLandmark,
   type MetroStationMarkerSpec,
   type Point2D,
 } from '../world/hongqiaoMap';
 import type { RoadVehicle } from '../sim/transitSim';
 import { drawSurroundingLandmarks } from './landmarks';
 import { drawAircraft, drawPushbackTug } from './liveries';
-import {
-  drawActiveTransferRoute,
-  drawSelectedEntityPath,
-  type ActiveTransferOverlay,
-} from './pathOverlay';
+import { drawSelectedEntityPath } from './pathOverlay';
 import {
   boundsIntersect,
   getCachedCanopies,
@@ -50,6 +43,9 @@ import {
   type WorldBounds,
 } from './staticGeometry';
 import { resolvePalette, type TimeOfDayMode, type WorldPalette } from './theme';
+
+/** Airport 1st Rd (空港一路) classic runway spotting platform south-east of 18L/36R. */
+const SPOTTER_SPOT_POS: Point2D = { x: 325, y: -1830 };
 
 export interface CameraState {
   x: number;
@@ -66,15 +62,11 @@ export interface RenderOptions {
   simNowDate?: Date;
   showMetro: boolean;
   showRoads: boolean;
-  showTransfers: boolean;
   showLabels: boolean;
   showWeatherFx: boolean;
   selectedEntityId: string | null;
-  discoveredEggs: Set<string>;
   runwayFlow: RunwayFlow;
   metar: MetarData | null;
-  activeTransfer?: ActiveTransferOverlay | null;
-  singleRunwayMode?: boolean;
 }
 
 export type PickedEntity =
@@ -83,36 +75,13 @@ export type PickedEntity =
   | { kind: 'metro'; train: MetroTrain }
   | { kind: 'bus'; bus: HubBus }
   | { kind: 'metro_station'; station: MetroStationMarkerSpec }
-  | { kind: 'bus_station'; hub: BusHubSpec }
-  | { kind: 'egg'; egg: EasterEggLandmark };
+  | { kind: 'bus_station'; hub: BusHubSpec };
 
 interface RainDrop {
   x: number;
   y: number;
   len: number;
   spd: number;
-}
-
-function getPolylineMidpoint(points: Point2D[]): Point2D {
-  if (points.length <= 1) return points[0] ?? { x: 0, y: 0 };
-  let total = 0;
-  for (let i = 0; i < points.length - 1; i++) {
-    total += Math.hypot(points[i + 1].x - points[i].x, points[i + 1].y - points[i].y);
-  }
-  const half = total * 0.5;
-  let acc = 0;
-  for (let i = 0; i < points.length - 1; i++) {
-    const seg = Math.hypot(points[i + 1].x - points[i].x, points[i + 1].y - points[i].y);
-    if (acc + seg >= half && seg > 1e-6) {
-      const t = (half - acc) / seg;
-      return {
-        x: points[i].x + (points[i + 1].x - points[i].x) * t,
-        y: points[i].y + (points[i + 1].y - points[i].y) * t,
-      };
-    }
-    acc += seg;
-  }
-  return points[Math.floor(points.length / 2)];
 }
 
 export class HongqiaoRenderer {
@@ -312,13 +281,6 @@ export class HongqiaoRenderer {
       if (bestMetro) return { kind: 'metro', train: bestMetro };
     }
 
-    // 5. Check Easter Eggs
-    for (const egg of EASTER_EGGS) {
-      if (Math.hypot(egg.pos.x - w.x, egg.pos.y - w.y) < Math.max(egg.radius, pickRadius)) {
-        return { kind: 'egg', egg };
-      }
-    }
-
     return null;
   }
 
@@ -379,7 +341,6 @@ export class HongqiaoRenderer {
     const viewport = this.getWorldViewportBounds();
     const cond = opts.metar?.condition;
     const isLowVis = cond === 'MIST' || cond === 'STORM' || cond === 'RAIN';
-    const singleRunwayMode = Boolean(opts.singleRunwayMode);
 
     const palette = resolvePalette(opts.timeMode, opts.simNowDate);
     const ctx = this.ctx;
@@ -410,8 +371,8 @@ export class HongqiaoRenderer {
     // 3. Aprons & Taxiways (viewport-culled + low-visibility centerline lighting)
     this.drawApronsAndTaxiways(ctx, palette, viewport, timeSec, aircraft, isLowVis);
 
-    // 4. Runways, low-visibility approach/centerline lighting & single-runway drill markings
-    this.drawRunways(ctx, palette, opts.runwayFlow, timeSec, isLowVis, singleRunwayMode);
+    // 4. Runways & low-visibility approach/centerline lighting
+    this.drawRunways(ctx, palette, opts.runwayFlow, timeSec, isLowVis);
 
     // 5. Urban road network, elevated expressways, road traffic, T2 taxi queue & Hub Buses
     if (opts.showRoads) {
@@ -432,18 +393,13 @@ export class HongqiaoRenderer {
       this.drawMetroXRayAndTrains(ctx, transit, palette, opts.selectedEntityId, timeSec);
     }
 
-    // 8b. Inter-modal Transfer Walkway Corridors
-    if (opts.showTransfers) {
-      this.drawTransferCorridors(ctx, palette, timeSec);
-    }
-
-    // 8c. Always-visible Metro & Bus Station Pins
+    // 8b. Always-visible Metro & Bus Station Pins
     this.drawStationMarkers(ctx, opts.selectedEntityId, timeSec);
 
     // 9. Jetbridges, ground service vehicles & particles
     this.drawJetbridgesAndParticles(ctx, aircraft, particles, transit, palette);
 
-    // 9b. Active selected entity path guidance & interactive air-rail transfer route overlay
+    // 9b. Active selected entity path guidance
     drawSelectedEntityPath(
       ctx,
       opts.selectedEntityId,
@@ -453,20 +409,13 @@ export class HongqiaoRenderer {
       this.camera.zoom,
       timeSec,
     );
-    drawActiveTransferRoute(
-      ctx,
-      opts.activeTransfer ?? null,
-      palette,
-      this.camera.zoom,
-      timeSec,
-    );
 
     // 10. Ground Aircraft (below airborne) + pushback tugs
     const groundPlanes = aircraft.filter(
-      (a) => a.phase !== 'APPROACH' && a.phase !== 'CLIMB_OUT' && a.phase !== 'GO_AROUND',
+      (a) => a.phase !== 'APPROACH' && a.phase !== 'CLIMB_OUT',
     );
     const airPlanes = aircraft.filter(
-      (a) => a.phase === 'APPROACH' || a.phase === 'CLIMB_OUT' || a.phase === 'GO_AROUND',
+      (a) => a.phase === 'APPROACH' || a.phase === 'CLIMB_OUT',
     );
 
     for (const ac of groundPlanes) {
@@ -481,10 +430,10 @@ export class HongqiaoRenderer {
       );
     }
 
-    // 11. Easter Egg spotter flashes & beacons
-    this.drawEasterEggDetails(ctx, aircraft, opts.discoveredEggs, timeSec);
+    // 11. Airport 1st Rd runway spotter platform & camera lens flashes
+    this.drawSpotterPlatform(ctx, aircraft, timeSec);
 
-    // 12. Airborne Aircraft (above terminals, including GO_AROUND)
+    // 12. Airborne Aircraft (above terminals)
     for (const ac of airPlanes) {
       drawAircraft(
         ctx,
@@ -721,45 +670,6 @@ export class HongqiaoRenderer {
       ctx.fillRect(carHalfW - 2.2, endY + 0.4, 1.6, 1.2);
 
       ctx.restore();
-    }
-    ctx.restore();
-  }
-
-  private drawTransferCorridors(
-    ctx: CanvasRenderingContext2D,
-    palette: WorldPalette,
-    timeSec: number,
-  ): void {
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    for (const corr of TRANSFER_CORRIDORS) {
-      ctx.strokeStyle = corr.color;
-      ctx.globalAlpha = palette.isDark ? 0.28 : 0.24;
-      ctx.lineWidth = 16;
-      ctx.setLineDash([]);
-      ctx.beginPath();
-      corr.points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-      ctx.stroke();
-
-      ctx.globalAlpha = 0.95;
-      ctx.lineWidth = 3.5;
-      ctx.setLineDash([10, 8]);
-      ctx.lineDashOffset = -timeSec * 28;
-      ctx.beginPath();
-      corr.points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      for (const endPt of [corr.points[0], corr.points[corr.points.length - 1]]) {
-        ctx.fillStyle = '#FFFFFF';
-        ctx.strokeStyle = corr.color;
-        ctx.lineWidth = 2.6;
-        ctx.beginPath();
-        ctx.arc(endPt.x, endPt.y, 6.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
     }
     ctx.restore();
   }
@@ -1125,10 +1035,8 @@ export class HongqiaoRenderer {
     flow: RunwayFlow,
     timeSec: number,
     isLowVis: boolean,
-    singleRunwayMode: boolean,
   ): void {
     const eastRunwayId = RUNWAYS[0]?.id ?? '18L/36R';
-    const westRunwayId = RUNWAYS[1]?.id ?? '18R/36L';
 
     for (const rwy of RUNWAYS) {
       const dx = rwy.southEnd.x - rwy.northEnd.x;
@@ -1137,10 +1045,7 @@ export class HongqiaoRenderer {
       const midX = (rwy.northEnd.x + rwy.southEnd.x) / 2;
       const midY = (rwy.northEnd.y + rwy.southEnd.y) / 2;
       const angle = Math.atan2(dx, -dy);
-      const isClosedEast = singleRunwayMode && rwy.id === eastRunwayId;
-      const isActiveLanding = singleRunwayMode
-        ? rwy.id === westRunwayId
-        : rwy.id === eastRunwayId;
+      const isActiveLanding = rwy.id === eastRunwayId;
 
       ctx.save();
       ctx.translate(midX, midY);
@@ -1250,7 +1155,7 @@ export class HongqiaoRenderer {
       }
 
       // Runway Edge, Centerline, Threshold & Approach Lighting (always active at night OR daytime MIST/RAIN/STORM)
-      if (!isClosedEast && (palette.isDark || isLowVis)) {
+      if (palette.isDark || isLowVis) {
         const edgeGlowR = isLowVis ? 4.6 : 3.0;
         const edgeCoreSize = isLowVis ? 3.2 : 2.5;
 
@@ -1348,37 +1253,6 @@ export class HongqiaoRenderer {
       ctx.fillText(rwy.northId, 0, -(thrNorthY - 76));
       ctx.fillText(rwy.southId, 0, -(thrSouthY + 76));
       ctx.restore();
-
-      // Single-runway drill: ICAO closed-runway aviation yellow "X" markings at east runway (RUNWAYS[0]) N/S entrances
-      if (isClosedEast) {
-        ctx.save();
-        ctx.lineCap = 'square';
-        const xHalfW = Math.min(18, rwy.width * 0.4);
-        const xHalfH = 34;
-        const closedCentersY = [thrSouthY + 62, 0, thrNorthY - 62];
-        for (const cy of closedCentersY) {
-          // Dark high-contrast outline
-          ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
-          ctx.lineWidth = 11.5;
-          ctx.beginPath();
-          ctx.moveTo(-xHalfW, cy - xHalfH);
-          ctx.lineTo(xHalfW, cy + xHalfH);
-          ctx.moveTo(xHalfW, cy - xHalfH);
-          ctx.lineTo(-xHalfW, cy + xHalfH);
-          ctx.stroke();
-
-          // ICAO Aviation Yellow X fill
-          ctx.strokeStyle = '#FACC15';
-          ctx.lineWidth = 7.2;
-          ctx.beginPath();
-          ctx.moveTo(-xHalfW, cy - xHalfH);
-          ctx.lineTo(xHalfW, cy + xHalfH);
-          ctx.moveTo(xHalfW, cy - xHalfH);
-          ctx.lineTo(-xHalfW, cy + xHalfH);
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
 
       ctx.restore();
     }
@@ -2201,24 +2075,22 @@ export class HongqiaoRenderer {
     }
   }
 
-  private drawEasterEggDetails(
+  private drawSpotterPlatform(
     ctx: CanvasRenderingContext2D,
     aircraft: AircraftState[],
-    discovered: Set<string>,
     timeSec: number,
   ): void {
-    const spotterEgg = EASTER_EGGS[0];
     const planeLowNearSpotters = aircraft.some(
       (a) =>
         (a.phase === 'APPROACH' || a.phase === 'LANDING_ROLL' || a.phase === 'TAKEOFF') &&
-        Math.hypot(a.x - spotterEgg.pos.x, a.y - spotterEgg.pos.y) < 550,
+        Math.hypot(a.x - SPOTTER_SPOT_POS.x, a.y - SPOTTER_SPOT_POS.y) < 550,
     );
 
     ctx.fillStyle = '#334155';
-    ctx.fillRect(spotterEgg.pos.x - 18, spotterEgg.pos.y - 10, 36, 20);
+    ctx.fillRect(SPOTTER_SPOT_POS.x - 18, SPOTTER_SPOT_POS.y - 10, 36, 20);
     for (let i = 0; i < 4; i++) {
-      const sx = spotterEgg.pos.x - 11 + i * 7;
-      const sy = spotterEgg.pos.y;
+      const sx = SPOTTER_SPOT_POS.x - 11 + i * 7;
+      const sy = SPOTTER_SPOT_POS.y;
       ctx.fillStyle = i % 2 === 0 ? '#F97316' : '#38BDF8';
       ctx.beginPath();
       ctx.arc(sx, sy, 2.5, 0, Math.PI * 2);
@@ -2230,17 +2102,6 @@ export class HongqiaoRenderer {
         ctx.arc(sx - 3, sy + 3, 5.5, 0, Math.PI * 2);
         ctx.fill();
       }
-    }
-
-    for (const egg of EASTER_EGGS) {
-      const isFound = discovered.has(egg.id);
-      ctx.strokeStyle = isFound ? 'rgba(34, 197, 94, 0.55)' : 'rgba(245, 158, 11, 0.65)';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([5, 5]);
-      ctx.beginPath();
-      ctx.arc(egg.pos.x, egg.pos.y, 26 + Math.sin(timeSec * 2.4) * 2.5, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
     }
   }
 
@@ -2344,20 +2205,23 @@ export class HongqiaoRenderer {
       return rect;
     };
 
-    // 1. Aircraft tags (selected, GO_AROUND & special liveries win collisions)
+    // 1. Aircraft tags (selected, special liveries, then user-flown flights win collisions)
+    const getFlownCount = (ac: AircraftState): number =>
+      (ac as AircraftState & { myFlownCount?: number }).myFlownCount ?? 0;
     const tagPriority = (ac: AircraftState): number =>
       ac.id === opts.selectedEntityId
         ? 0
-        : ac.phase === 'GO_AROUND'
+        : ac.isC919Special || ac.specialLivery
           ? 1
-          : ac.isC919Special || ac.specialLivery
+          : getFlownCount(ac) > 0
             ? 2
             : 3;
     const tagOrder = [...aircraft].sort((a, b) => tagPriority(a) - tagPriority(b));
     for (const ac of tagOrder) {
       const isSpecial = ac.isC919Special || Boolean(ac.specialLivery);
-      const isGoAround = ac.phase === 'GO_AROUND';
-      if (ac.phase === 'PARKED' && !isSpecial && ac.id !== opts.selectedEntityId && this.camera.zoom < 0.65) {
+      const isMyFlown = getFlownCount(ac) > 0;
+      const isSelected = ac.id === opts.selectedEntityId;
+      if (ac.phase === 'PARKED' && !isSpecial && !isMyFlown && !isSelected && this.camera.zoom < 0.65) {
         continue;
       }
       const sp = this.worldToScreen(ac.x, ac.y);
@@ -2372,29 +2236,47 @@ export class HongqiaoRenderer {
               : ac.specialLivery === 'BIZJET'
                 ? 'G650'
                 : ac.model;
-      const tag = isGoAround
-        ? `⚠ ${ac.flightNumber} 复飞`
-        : isSpecial
-          ? `★ ${ac.flightNumber} ${badgeSuffix}`
+      const tag = isSpecial
+        ? isMyFlown
+          ? `★ ${ac.flightNumber} ${badgeSuffix} ✦`
+          : `★ ${ac.flightNumber} ${badgeSuffix}`
+        : isMyFlown
+          ? `✦ ${ac.flightNumber} · ${ac.model}`
           : `${ac.flightNumber} · ${ac.model}`;
-      const bg =
-        ac.id === opts.selectedEntityId
-          ? 'rgba(14, 165, 233, 0.94)'
-          : isGoAround
-            ? 'rgba(244, 63, 94, 0.94)'
-            : ac.specialLivery === 'MU_CIIE'
-              ? 'rgba(219, 39, 119, 0.9)'
-              : ac.specialLivery === 'MU_DISNEY'
-                ? 'rgba(139, 92, 246, 0.9)'
-                : ac.specialLivery === 'HO_PEONY'
-                  ? 'rgba(157, 23, 77, 0.9)'
-                  : ac.specialLivery === 'BIZJET'
-                    ? 'rgba(15, 23, 42, 0.9)'
-                    : ac.isC919Special
-                      ? 'rgba(245, 158, 11, 0.92)'
-                      : palette.pillBg;
-      const fg = isGoAround || isSpecial || ac.id === opts.selectedEntityId ? '#FFFFFF' : palette.labelText;
-      const border = isGoAround ? '#FDA4AF' : palette.pillBorder;
+      const bg = isSelected
+        ? 'rgba(14, 165, 233, 0.94)'
+        : ac.specialLivery === 'MU_CIIE'
+          ? 'rgba(219, 39, 119, 0.9)'
+          : ac.specialLivery === 'MU_DISNEY'
+            ? 'rgba(139, 92, 246, 0.9)'
+            : ac.specialLivery === 'HO_PEONY'
+              ? 'rgba(157, 23, 77, 0.9)'
+              : ac.specialLivery === 'BIZJET'
+                ? 'rgba(15, 23, 42, 0.9)'
+                : ac.isC919Special
+                  ? 'rgba(245, 158, 11, 0.92)'
+                  : isMyFlown
+                    ? palette.isDark
+                      ? 'rgba(30, 36, 64, 0.92)'
+                      : 'rgba(245, 243, 255, 0.94)'
+                    : palette.pillBg;
+      const fg =
+        isSpecial || isSelected
+          ? '#FFFFFF'
+          : isMyFlown
+            ? palette.isDark
+              ? '#E0E7FF'
+              : '#312E81'
+            : palette.labelText;
+      const border = isSelected
+        ? palette.pillBorder
+        : isMyFlown && !isSpecial
+          ? palette.isDark
+            ? 'rgba(129, 140, 248, 0.75)'
+            : 'rgba(99, 102, 241, 0.68)'
+          : isMyFlown && isSpecial
+            ? 'rgba(254, 243, 199, 0.85)'
+            : palette.pillBorder;
       tryPill(sp.x, sp.y - 20, tag, bg, border, fg);
     }
 
@@ -2459,49 +2341,7 @@ export class HongqiaoRenderer {
       }
     }
 
-    // 4a. Active interactive air-rail transfer summary badge at route midpoint
-    const activeTr = opts.activeTransfer;
-    if (activeTr && activeTr.points.length >= 2) {
-      const mid = getPolylineMidpoint(activeTr.points);
-      const sp = this.worldToScreen(mid.x, mid.y);
-      const riskBg =
-        activeTr.riskLevel === 'ROSE'
-          ? 'rgba(136, 19, 55, 0.95)'
-          : activeTr.riskLevel === 'AMBER'
-            ? 'rgba(120, 53, 15, 0.95)'
-            : 'rgba(6, 78, 59, 0.95)';
-      const riskBorder =
-        activeTr.riskLevel === 'ROSE'
-          ? '#F43F5E'
-          : activeTr.riskLevel === 'AMBER'
-            ? '#F59E0B'
-            : '#22C55E';
-      tryPill(
-        sp.x,
-        sp.y - 16,
-        `🚶 ${activeTr.routeSummary} · 约${activeTr.walkMin}分 (${activeTr.riskLabel})`,
-        riskBg,
-        riskBorder,
-        '#FFFFFF',
-      );
-    }
-
-    // 4b. Transfer Corridor tags
-    if (opts.showTransfers) {
-      for (const corr of TRANSFER_CORRIDORS) {
-        const sp = this.worldToScreen(corr.labelPos.x, corr.labelPos.y);
-        tryPill(
-          sp.x,
-          sp.y,
-          `🚶 ${corr.name} · ${corr.walkLabel}`,
-          'rgba(15, 23, 42, 0.9)',
-          corr.color,
-          '#F8FAFC',
-        );
-      }
-    }
-
-    // 4c. Clickable Metro & Bus Station Labels (drawn before generic landmarks so always clickable)
+    // 4b. Clickable Metro & Bus Station Labels (drawn before generic landmarks so always clickable)
     for (const st of METRO_STATIONS) {
       const isSel = st.id === opts.selectedEntityId;
       const sp = this.worldToScreen(st.markerPos.x, st.markerPos.y);
@@ -2544,11 +2384,7 @@ export class HongqiaoRenderer {
       { label: '公务机基地 FBO', x: -760, y: -1310 },
       { label: '国家会展中心 · 四叶草', x: NECC_CLOVER.center.x, y: NECC_CLOVER.center.y },
       { label: '36L / 18R', x: -275, y: 1310 },
-      {
-        label: opts.singleRunwayMode ? '36R / 18L · 单跑道演练关闭' : '36R / 18L',
-        x: 19,
-        y: 1510,
-      },
+      { label: '36R / 18L', x: 19, y: 1510 },
     ];
     for (const lm of landmarks) {
       const sp = this.worldToScreen(lm.x, lm.y);
