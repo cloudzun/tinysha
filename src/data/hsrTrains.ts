@@ -1,3 +1,6 @@
+/** Compact stop entry: [stationName, arriveHHMM, departHHMM] ("----" for start arrive / end depart). */
+export type AohStopTuple = [string, string, string];
+
 export interface AohTrainLite {
   trainCode: string;
   trainClass: string;
@@ -14,6 +17,7 @@ export interface AohTrainLite {
   emuNos: string[];
   prevStation?: string;
   nextStation?: string;
+  stops?: AohStopTuple[];
 }
 
 export interface AohTimetableSnapshot {
@@ -177,6 +181,12 @@ export const FALLBACK_AOH_TRAINS: AohTrainLite[] = [
     carCount: 16,
     emuNos: ['CR400AF-BZ-2258'],
     nextStation: '南京南',
+    stops: [
+      ['上海虹桥', '----', '07:00'],
+      ['南京南', '08:00', '08:02'],
+      ['济南西', '09:57', '09:59'],
+      ['北京南', '11:28', '----'],
+    ],
   },
   {
     trainCode: 'G85',
@@ -193,6 +203,13 @@ export const FALLBACK_AOH_TRAINS: AohTrainLite[] = [
     carCount: 16,
     emuNos: ['CR400BF-A-5082'],
     nextStation: '杭州东',
+    stops: [
+      ['上海虹桥', '----', '08:00'],
+      ['杭州东', '08:45', '08:48'],
+      ['南昌西', '11:02', '11:05'],
+      ['长沙南', '12:25', '12:29'],
+      ['广州南', '14:49', '----'],
+    ],
   },
   {
     trainCode: 'G1373',
@@ -209,6 +226,16 @@ export const FALLBACK_AOH_TRAINS: AohTrainLite[] = [
     carCount: 8,
     emuNos: ['CR400BF-Z-5219'],
     nextStation: '嘉兴南',
+    stops: [
+      ['上海虹桥', '----', '08:55'],
+      ['嘉兴南', '09:22', '09:24'],
+      ['杭州东', '09:52', '09:56'],
+      ['金华', '10:42', '10:44'],
+      ['南昌西', '12:26', '12:30'],
+      ['长沙南', '14:04', '14:08'],
+      ['贵阳北', '17:20', '17:25'],
+      ['昆明南', '19:38', '----'],
+    ],
   },
   {
     trainCode: 'G7008',
@@ -225,6 +252,14 @@ export const FALLBACK_AOH_TRAINS: AohTrainLite[] = [
     carCount: 8,
     emuNos: ['CR400BF-5033'],
     prevStation: '苏州北',
+    stops: [
+      ['南京南', '----', '08:15'],
+      ['镇江南', '08:34', '08:36'],
+      ['常州北', '08:53', '08:55'],
+      ['无锡东', '09:07', '09:09'],
+      ['苏州北', '09:18', '09:20'],
+      ['上海虹桥', '09:32', '----'],
+    ],
   },
   {
     trainCode: 'G10',
@@ -241,6 +276,12 @@ export const FALLBACK_AOH_TRAINS: AohTrainLite[] = [
     carCount: 16,
     emuNos: ['CR400BF-BS-5261'],
     nextStation: '南京南',
+    stops: [
+      ['上海虹桥', '----', '10:00'],
+      ['南京南', '11:00', '11:02'],
+      ['济南西', '12:57', '12:59'],
+      ['北京南', '14:28', '----'],
+    ],
   },
   {
     trainCode: 'G12',
@@ -290,6 +331,15 @@ export const FALLBACK_AOH_TRAINS: AohTrainLite[] = [
     emuNos: ['CRH380BL-3521'],
     prevStation: '苏州北',
     nextStation: '嘉兴南',
+    stops: [
+      ['南京南', '----', '12:18'],
+      ['常州北', '12:51', '12:53'],
+      ['无锡东', '13:05', '13:07'],
+      ['苏州北', '13:16', '13:18'],
+      ['上海虹桥', '13:30', '13:36'],
+      ['嘉兴南', '14:03', '14:05'],
+      ['杭州东', '14:28', '----'],
+    ],
   },
   {
     trainCode: 'G7505',
@@ -380,6 +430,23 @@ export function formatMinHHMM(min: number | null): string {
   return `${hh}:${mm}`;
 }
 
+function isValidStopTuple(raw: unknown): raw is AohStopTuple {
+  return (
+    Array.isArray(raw) &&
+    raw.length === 3 &&
+    typeof raw[0] === 'string' &&
+    raw[0].trim().length > 0 &&
+    typeof raw[1] === 'string' &&
+    typeof raw[2] === 'string'
+  );
+}
+
+function normalizeStops(rawStops: unknown): AohStopTuple[] | undefined {
+  if (!Array.isArray(rawStops) || rawStops.length === 0) return undefined;
+  if (!rawStops.every(isValidStopTuple)) return undefined;
+  return rawStops.map((s) => [s[0].trim(), s[1].trim() || '----', s[2].trim() || '----']);
+}
+
 function isValidTrainLite(raw: unknown): raw is AohTrainLite {
   if (!raw || typeof raw !== 'object') return false;
   const t = raw as Record<string, unknown>;
@@ -389,6 +456,9 @@ function isValidTrainLite(raw: unknown): raw is AohTrainLite {
   const validCars = t.carCount === 8 || t.carCount === 16;
   const validArr = t.aohArriveMin === null || typeof t.aohArriveMin === 'number';
   const validDep = t.aohDepartMin === null || typeof t.aohDepartMin === 'number';
+  const validStops =
+    t.stops === undefined ||
+    (Array.isArray(t.stops) && t.stops.every(isValidStopTuple));
   return (
     typeof t.trainCode === 'string' &&
     typeof t.trainClass === 'string' &&
@@ -402,7 +472,8 @@ function isValidTrainLite(raw: unknown): raw is AohTrainLite {
     typeof t.gate === 'string' &&
     typeof t.emuModel === 'string' &&
     validCars &&
-    Array.isArray(t.emuNos)
+    Array.isArray(t.emuNos) &&
+    validStops
   );
 }
 
@@ -479,18 +550,25 @@ export function dedupeAohTrains(trains: AohTrainLite[]): AohTrainLite[] {
     const mergedCode = Array.from(codeSet).sort(compareTrainCodes).join('/');
     const ranked = [...group].sort((a, b) => {
       const score = (x: AohTrainLite): number =>
-        (x.emuNos.length > 0 ? 50 : 0) + (x.carCount === 16 ? 10 : 0);
+        (x.emuNos.length > 0 ? 50 : 0) +
+        (x.carCount === 16 ? 10 : 0) +
+        (x.stops && x.stops.length >= 2 ? 5 : 0);
       const diff = score(b) - score(a);
       return diff !== 0 ? diff : compareTrainCodes(a.trainCode, b.trainCode);
     });
     const best = ranked[0];
     const withEmu = best.emuNos.length > 0 ? best : ranked.find((x) => x.emuNos.length > 0);
+    const withStops =
+      best.stops && best.stops.length >= 2
+        ? best.stops
+        : ranked.find((x) => x.stops && x.stops.length >= 2)?.stops;
     merged.push({
       ...best,
       trainCode: mergedCode,
       emuModel: withEmu ? withEmu.emuModel : best.emuModel,
       carCount: withEmu ? withEmu.carCount : best.carCount,
       emuNos: withEmu ? [...withEmu.emuNos] : [...best.emuNos],
+      ...(withStops ? { stops: withStops.map((s) => [...s] as AohStopTuple) } : {}),
     });
   }
 
@@ -527,7 +605,24 @@ export async function fetchAohTimetable(): Promise<AohTimetableSnapshot> {
     }
 
     if (!rawTrains) return buildFallbackSnapshot();
-    const validTrains = rawTrains.filter(isValidTrainLite);
+    const validTrains: AohTrainLite[] = [];
+    for (const raw of rawTrains) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rec = raw as Record<string, unknown>;
+      const stops = normalizeStops(rec.stops);
+      const candidate =
+        rec.stops === undefined
+          ? rec
+          : stops
+            ? { ...rec, stops }
+            : (() => {
+                const { stops: _ignored, ...rest } = rec;
+                return rest;
+              })();
+      if (isValidTrainLite(candidate)) {
+        validTrains.push(candidate);
+      }
+    }
     if (validTrains.length === 0) return buildFallbackSnapshot();
 
     const deduped = dedupeAohTrains(validTrains);

@@ -1,10 +1,113 @@
-import { getShanghaiMinutesOfDay, resolveHsrLivery } from '../data/hsrTrains';
+import {
+  formatMinHHMM,
+  getShanghaiMinutesOfDay,
+  resolveHsrLivery,
+  type AohTrainLite,
+} from '../data/hsrTrains';
 import type { AircraftState } from '../data/provider';
+import type { HsrTrain } from '../sim/transitSim';
 import { escapeAttr, escapeHtml } from './escapeHtml';
 import type { HudActions, HudState } from './hud';
 
+type HsrStopTuple = [string, string, string];
+
+type AohTrainWithStops = AohTrainLite & {
+  stops?: HsrStopTuple[];
+};
+
+type HsrTrainWithTimetable = HsrTrain & {
+  role?: AohTrainLite['role'];
+  arriveTimeStr?: string | null;
+  departTimeStr?: string | null;
+  directionLabel?: string | null;
+  stops?: HsrStopTuple[];
+};
+
+type StopProgressState = 'passed' | 'current' | 'upcoming';
+
 const SAFE_COLOR_RE = /^[#a-zA-Z0-9(),.%\s-]+$/;
 const SAFE_TONES = new Set(['green', 'amber', 'cyan', 'rose', 'slate']);
+
+function parseHHMM(timeStr: string | undefined | null): number | null {
+  if (!timeStr) return null;
+  const match = /^(\d{1,2}):(\d{2})$/.exec(timeStr.trim());
+  if (!match) return null;
+  const hh = Number(match[1]);
+  const mm = Number(match[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+  return hh * 60 + mm;
+}
+
+function formatStopDwell(arrive: string, depart: string, idx: number, total: number): string {
+  const arrTrim = arrive.trim();
+  const depTrim = depart.trim();
+  if (arrTrim === '----' || (idx === 0 && parseHHMM(arrTrim) === null)) {
+    return '始发';
+  }
+  if (depTrim === '----' || (idx === total - 1 && parseHHMM(depTrim) === null)) {
+    return '终到';
+  }
+  const arrMin = parseHHMM(arrTrim);
+  const depMin = parseHHMM(depTrim);
+  if (arrMin !== null && depMin !== null) {
+    let diff = depMin - arrMin;
+    if (diff < 0) diff += 1440;
+    return `${diff}分`;
+  }
+  return '--';
+}
+
+function resolveStopProgressStates(
+  stops: HsrStopTuple[],
+  hubIdx: number,
+  simMin: number,
+): StopProgressState[] {
+  if (hubIdx >= 0) {
+    return stops.map((_, idx) =>
+      idx < hubIdx ? 'passed' : idx === hubIdx ? 'current' : 'upcoming',
+    );
+  }
+
+  // Fallback when Shanghai Hongqiao is absent from stops: compare unwrapped stop timeline against simMin
+  const unwrapped: { arr: number | null; dep: number | null }[] = [];
+  let dayOffset = 0;
+  let lastTime = -1;
+  for (const [, arrStr, depStr] of stops) {
+    let arr = parseHHMM(arrStr);
+    if (arr !== null) {
+      arr += dayOffset;
+      if (lastTime >= 0 && arr < lastTime) {
+        dayOffset += 1440;
+        arr += 1440;
+      }
+      lastTime = arr;
+    }
+    let dep = parseHHMM(depStr);
+    if (dep !== null) {
+      dep += dayOffset;
+      if (lastTime >= 0 && dep < lastTime) {
+        dayOffset += 1440;
+        dep += 1440;
+      }
+      lastTime = dep;
+    }
+    unwrapped.push({ arr, dep });
+  }
+
+  const firstMin = unwrapped[0]?.dep ?? unwrapped[0]?.arr ?? 0;
+  const effectiveSim =
+    lastTime >= 1440 && simMin < firstMin - 120 ? simMin + 1440 : simMin;
+
+  return unwrapped.map(({ arr, dep }) => {
+    const start = arr ?? dep;
+    const end = dep ?? arr;
+    if (end !== null && effectiveSim > end) return 'passed';
+    if (start !== null && end !== null && effectiveSim >= start && effectiveSim <= end) {
+      return 'current';
+    }
+    return 'upcoming';
+  });
+}
 
 function sanitizeColor(color: string | undefined, fallback = '#38bdf8'): string {
   if (!color) return fallback;
@@ -60,6 +163,8 @@ export class InspectorView {
   private currentFollowTargetId: string | null = null;
   private currentMetroStationKey: string | null = null;
   private currentBusHubId: string | null = null;
+  private lastHsrTrainId: string | null = null;
+  private lastHsrStopsCount = 0;
 
   constructor(
     container: HTMLElement,
@@ -237,23 +342,70 @@ export class InspectorView {
     }
 
     if (selected.kind === 'hsr') {
-      const tr = selected.train;
+      const tr = selected.train as HsrTrainWithTimetable;
       this.currentAircraft = null;
       this.currentFollowTargetId = tr.id;
       this.currentMetroStationKey = null;
       this.currentBusHubId = null;
 
+      const scheduleRec = this.actions.onGetHsrScheduleMap?.().get(tr.trainNo) as
+        | AohTrainWithStops
+        | undefined;
+      const stops =
+        Array.isArray(tr.stops) && tr.stops.length >= 2
+          ? tr.stops
+          : Array.isArray(scheduleRec?.stops) && scheduleRec.stops.length >= 2
+            ? scheduleRec.stops
+            : undefined;
+      const stopsLen = stops?.length ?? 0;
+
+      const role: AohTrainLite['role'] =
+        tr.role ??
+        scheduleRec?.role ??
+        (tr.startStation === '上海虹桥'
+          ? 'ORIGINATING'
+          : tr.endStation === '上海虹桥'
+            ? 'TERMINATING'
+            : 'THROUGH');
+
+      const directionText =
+        tr.directionLabel ||
+        (role === 'ORIGINATING'
+          ? tr.direction === 'NORTH'
+            ? '北上 · 经北咽喉发车'
+            : '南下 · 经南咽喉发车'
+          : role === 'TERMINATING'
+            ? tr.direction === 'SOUTH'
+              ? '北来终到 · 经北咽喉进站'
+              : '南来终到 · 经南咽喉进站'
+            : tr.direction === 'NORTH'
+              ? '北上经停 · 经南咽喉进 / 北咽喉出'
+              : '南下经停 · 经北咽喉进 / 南咽喉出');
+
+      const simMin = getShanghaiMinutesOfDay(state.simNowDate);
       const isFollowing = state.followEntityId === tr.id;
-      const sig = `hsr:${tr.id}:${tr.trainNo}:${tr.status}:${Math.round(tr.speedKmh)}:${isFollowing}`;
+      const sig = `hsr:${tr.id}:${tr.trainNo}:${tr.status}:${Math.round(tr.speedKmh)}:${isFollowing}:${role}:${directionText}:${Math.floor(simMin)}:${stopsLen}`;
       if (sig === this.lastSignature) return;
       this.lastSignature = sig;
 
+      const roleBadge =
+        role === 'ORIGINATING'
+          ? '<span class="badge badge-takeoff">始发</span>'
+          : role === 'TERMINATING'
+            ? '<span class="badge badge-land">终到</span>'
+            : '<span class="badge badge-c919">经停</span>';
+
       const stLabel =
         tr.status === 'BOARDING'
-          ? '站台停靠上下客'
+          ? role === 'TERMINATING'
+            ? '终到站台下客'
+            : role === 'ORIGINATING'
+              ? '站台检票待发'
+              : '站台停靠上下客'
           : tr.status === 'ARRIVING'
             ? '进站减速'
-            : '出站加速';
+            : '准点发车出站';
+
       const yardLabel = tr.yard === 'COMPREHENSIVE' ? '综合场' : '高速场';
       const emuLabel = tr.emuModel || tr.model;
       const livery = resolveHsrLivery(tr.emuModel, tr.emuNos, tr.model);
@@ -264,12 +416,105 @@ export class InspectorView {
             : ' · 长编16节'
           : ' · 单组8节';
       const emuNosStr = tr.emuNos?.length ? tr.emuNos.join(' + ') : '';
+      const prevStation = tr.prevStation ?? scheduleRec?.prevStation;
+      const nextStation = tr.nextStation ?? scheduleRec?.nextStation;
       const subStationParts: string[] = [];
-      if (tr.prevStation) subStationParts.push(`前站 ${tr.prevStation}`);
-      if (tr.nextStation) subStationParts.push(`下站 ${tr.nextStation}`);
+      if (prevStation) subStationParts.push(`前站 ${prevStation}`);
+      if (nextStation) subStationParts.push(`下站 ${nextStation}`);
       const dualBadge = tr.trainNo.includes('/') ? '<span class="badge badge-taxi">双车次</span>' : '';
       const routeText =
         tr.startStation && tr.endStation ? `${tr.startStation} → ${tr.endStation}` : tr.route;
+
+      let hubIdx = -1;
+      if (stops) {
+        hubIdx = stops.findIndex(([station]) => station.trim() === '上海虹桥');
+        if (hubIdx < 0) {
+          hubIdx = stops.findIndex(([station]) => station.includes('上海虹桥'));
+        }
+      }
+      const hubStop = hubIdx >= 0 && stops ? stops[hubIdx] : undefined;
+
+      const arriveTime =
+        (tr.arriveTimeStr && tr.arriveTimeStr !== '----' && tr.arriveTimeStr !== '--:--'
+          ? tr.arriveTimeStr
+          : null) ??
+        (scheduleRec?.aohArriveMin != null ? formatMinHHMM(scheduleRec.aohArriveMin) : null) ??
+        (hubStop && hubStop[1] !== '----' ? hubStop[1] : null) ??
+        (role === 'TERMINATING' && tr.schedTimeStr ? tr.schedTimeStr : null) ??
+        '--:--';
+
+      const departTime =
+        (tr.departTimeStr && tr.departTimeStr !== '----' && tr.departTimeStr !== '--:--'
+          ? tr.departTimeStr
+          : null) ??
+        (scheduleRec?.aohDepartMin != null ? formatMinHHMM(scheduleRec.aohDepartMin) : null) ??
+        (hubStop && hubStop[2] !== '----' ? hubStop[2] : null) ??
+        (role === 'ORIGINATING' && tr.schedTimeStr ? tr.schedTimeStr : null) ??
+        '--:--';
+
+      const hongqiaoTimeText =
+        role === 'ORIGINATING'
+          ? `发 ${departTime}`
+          : role === 'TERMINATING'
+            ? `到 ${arriveTime}`
+            : `到 ${arriveTime} / 发 ${departTime}`;
+
+      let timetableHtml = '';
+      if (stops && stops.length >= 2) {
+        const progressStates = resolveStopProgressStates(stops, hubIdx, Math.floor(simMin));
+        const simTimeStr = formatMinHHMM(Math.floor(simMin));
+        const rowsHtml = stops
+          .map(([station, arrStr, depStr], idx) => {
+            const rowState = progressStates[idx] ?? 'upcoming';
+            const seqStr = String(idx + 1).padStart(2, '0');
+            const isHub = idx === hubIdx;
+            const dwellStr = formatStopDwell(arrStr, depStr, idx, stops.length);
+            return `
+              <tr class="hsr-tt-row ${rowState}">
+                <td class="mono">${escapeHtml(seqStr)}</td>
+                <td>
+                  <span class="hsr-tt-station">
+                    <span class="hsr-tt-station-name">${escapeHtml(station)}</span>
+                    ${isHub ? '<span class="hsr-hub-pill">本枢纽</span>' : ''}
+                  </span>
+                </td>
+                <td class="mono">${escapeHtml(arrStr)}</td>
+                <td class="mono">${escapeHtml(depStr)}</td>
+                <td class="mono">${escapeHtml(dwellStr)}</td>
+              </tr>
+            `;
+          })
+          .join('');
+
+        timetableHtml = `
+          <div class="hsr-timetable-section">
+            <div class="hsr-timetable-header">
+              <span>全程经停时刻表（共 ${escapeHtml(stops.length)} 站）</span>
+              <span class="muted mono" style="font-size:10px;">${escapeHtml(simTimeStr)}</span>
+            </div>
+            <div class="hsr-timetable-wrap">
+              <table class="hsr-tt-table">
+                <thead>
+                  <tr>
+                    <th>站序</th>
+                    <th>车站</th>
+                    <th>到点</th>
+                    <th>开点</th>
+                    <th>停留</th>
+                  </tr>
+                </thead>
+                <tbody>${rowsHtml}</tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
+
+      const prevWrap = this.container.querySelector<HTMLElement>('.hsr-timetable-wrap');
+      const preserveScrollTop =
+        prevWrap && this.lastHsrTrainId === tr.id && this.lastHsrStopsCount === stopsLen
+          ? prevWrap.scrollTop
+          : null;
 
       this.container.innerHTML = `
         <div class="card">
@@ -278,6 +523,7 @@ export class InspectorView {
               <span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${sanitizeColor(livery.stripe)};border:1px solid ${sanitizeColor(livery.nose)};"></span>
               <span class="badge badge-hsr">${escapeHtml(emuLabel)}</span>
               <span class="badge ${tr.carCount === 16 ? 'badge-c919' : 'badge-taxi'}">${escapeHtml(tr.carCount)}编组</span>
+              ${roleBadge}
               ${dualBadge}
               <span>${escapeHtml(tr.trainNo)} 次</span>
             </div>
@@ -288,16 +534,35 @@ export class InspectorView {
           </div>
           <div style="font-size:12px;font-weight:600;margin-bottom:2px;">${escapeHtml(routeText)}</div>
           <div style="font-size:10.5px;color:${sanitizeColor(livery.stripe)};font-weight:600;margin-bottom:4px;">${escapeHtml(livery.label)}${escapeHtml(coupledSuffix)}</div>
+          ${directionText ? `<div class="hsr-direction-line">${escapeHtml(directionText)}</div>` : ''}
           ${subStationParts.length ? `<div class="muted" style="font-size:10.5px;margin-bottom:4px;">${escapeHtml(subStationParts.join(' · '))}</div>` : ''}
           ${emuNosStr ? `<div class="muted mono" style="font-size:10.5px;margin-bottom:6px;">车号: ${escapeHtml(emuNosStr)}</div>` : ''}
           <div class="grid-2">
             <div class="kv"><div class="kv-label">场别 / 站台 / 检票</div><div class="kv-val mono">${escapeHtml(yardLabel)} · ${escapeHtml(tr.platform)} (${escapeHtml(tr.gate)})</div></div>
             <div class="kv"><div class="kv-label">运行速度</div><div class="kv-val mono">${escapeHtml(Math.round(tr.speedKmh))} km/h</div></div>
             <div class="kv"><div class="kv-label">当前状态</div><div class="kv-val">${escapeHtml(stLabel)}</div></div>
-            <div class="kv"><div class="kv-label">计划时刻 / 编组</div><div class="kv-val mono">${escapeHtml(tr.schedTimeStr || '--:--')} · ${escapeHtml(tr.carCount)}节</div></div>
+            <div class="kv"><div class="kv-label">虹桥时刻</div><div class="kv-val mono">${escapeHtml(hongqiaoTimeText)}</div></div>
           </div>
+          ${timetableHtml}
         </div>
       `;
+
+      this.lastHsrTrainId = tr.id;
+      this.lastHsrStopsCount = stopsLen;
+      const nextWrap = this.container.querySelector<HTMLElement>('.hsr-timetable-wrap');
+      if (nextWrap) {
+        if (preserveScrollTop !== null) {
+          nextWrap.scrollTop = preserveScrollTop;
+        } else {
+          const currentRow = nextWrap.querySelector<HTMLElement>('.hsr-tt-row.current');
+          if (currentRow) {
+            nextWrap.scrollTop = Math.max(
+              0,
+              currentRow.offsetTop - nextWrap.clientHeight / 2 + currentRow.offsetHeight / 2,
+            );
+          }
+        }
+      }
       return;
     }
 

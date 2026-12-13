@@ -121,6 +121,29 @@ function parseTimeToMin(timeStr) {
   return hh * 60 + mm;
 }
 
+function normalizeStopTime(timeStr) {
+  const s = typeof timeStr === 'string' ? timeStr.trim() : '';
+  return s || '----';
+}
+
+function normalizeStopTuples(rawStops) {
+  if (!Array.isArray(rawStops)) return [];
+  const tuples = [];
+  for (const item of rawStops) {
+    if (
+      Array.isArray(item) &&
+      item.length === 3 &&
+      typeof item[0] === 'string' &&
+      item[0].trim() &&
+      typeof item[1] === 'string' &&
+      typeof item[2] === 'string'
+    ) {
+      tuples.push([item[0].trim(), item[1].trim() || '----', item[2].trim() || '----']);
+    }
+  }
+  return tuples;
+}
+
 function inferTrainClass(trainCode) {
   const upper = String(trainCode || '').toUpperCase();
   if (upper.startsWith('D')) return '动车';
@@ -441,19 +464,30 @@ function dedupeTrains(trains) {
     }
     const mergedCode = Array.from(codeSet).sort(compareTrainCodes).join('/');
     const ranked = [...group].sort((a, b) => {
-      const score = (x) => (x.emuNos.length > 0 ? 50 : 0) + (x.carCount === 16 ? 10 : 0);
+      const score = (x) =>
+        (x.emuNos.length > 0 ? 50 : 0) +
+        (x.carCount === 16 ? 10 : 0) +
+        (Array.isArray(x.stops) && x.stops.length >= 2 ? 5 : 0);
       const diff = score(b) - score(a);
       return diff !== 0 ? diff : compareTrainCodes(a.trainCode, b.trainCode);
     });
     const best = ranked[0];
     const withEmu = best.emuNos.length > 0 ? best : ranked.find((x) => x.emuNos.length > 0);
-    merged.push({
+    const withStops =
+      Array.isArray(best.stops) && best.stops.length >= 2
+        ? best.stops
+        : ranked.find((x) => Array.isArray(x.stops) && x.stops.length >= 2)?.stops;
+    const mergedTrain = {
       ...best,
       trainCode: mergedCode,
       emuModel: withEmu ? withEmu.emuModel : best.emuModel,
       carCount: withEmu ? withEmu.carCount : best.carCount,
       emuNos: withEmu ? [...withEmu.emuNos] : [...best.emuNos],
-    });
+    };
+    if (withStops) {
+      mergedTrain.stops = withStops.map((s) => [...s]);
+    }
+    merged.push(mergedTrain);
   }
 
   merged.sort((a, b) => {
@@ -750,6 +784,18 @@ async function main() {
       const fallbackCars = seed && (seed.carCount === 8 || seed.carCount === 16) ? seed.carCount : 8;
       const seedEmuNos = seed && Array.isArray(seed.emuNos) ? [...seed.emuNos] : [];
       const seedDerived = deriveEmuModelAndCars(seedEmuNos, fallbackModel, fallbackCars);
+      const seedStops = normalizeStopTuples(seed?.stops);
+
+      const compactStops = [];
+      for (let i = 0; i < stops.length; i++) {
+        const s = stops[i];
+        const stName = String(s?.station_name || '').trim();
+        if (!stName) continue;
+        const arrStr = i === 0 ? '----' : normalizeStopTime(s?.arrive_time);
+        const depStr = i === stops.length - 1 ? '----' : normalizeStopTime(s?.start_time);
+        compactStops.push([stName, arrStr, depStr]);
+      }
+      const resolvedStops = compactStops.length >= 2 ? compactStops : seedStops;
 
       const train = {
         trainCode,
@@ -768,6 +814,7 @@ async function main() {
       };
       if (prevStation) train.prevStation = prevStation;
       if (nextStation) train.nextStation = nextStation;
+      if (resolvedStops.length >= 2) train.stops = resolvedStops;
 
       const emuQueryCodes = [aohLocalCode, ...sortedCodes.filter((c) => c !== aohLocalCode)];
       const entry = { train, emuQueryCodes };
@@ -799,12 +846,15 @@ async function main() {
   const withRealEmuCount = finalTrains.filter(
     (t) => Array.isArray(t.emuNos) && t.emuNos.length > 0,
   ).length;
+  const withStopsCount = finalTrains.filter(
+    (t) => Array.isArray(t.stops) && t.stops.length >= 2,
+  ).length;
   const dualCodeCount = finalTrains.filter((t) => t.trainCode.includes('/')).length;
   const cars16Count = finalTrains.filter((t) => t.carCount === 16).length;
   const elapsedSec = ((Date.now() - t0) / 1000).toFixed(1);
 
   console.log(
-    `[refresh-aoh-12306] Summary: date=${opts.date}, validTrains=${finalTrains.length}, dualCode=${dualCodeCount}, withEmuNos=${withRealEmuCount} (rail.re fresh=${railReUpdated}), 16-car=${cars16Count}, elapsed=${elapsedSec}s`,
+    `[refresh-aoh-12306] Summary: date=${opts.date}, validTrains=${finalTrains.length}, withStops=${withStopsCount}, dualCode=${dualCodeCount}, withEmuNos=${withRealEmuCount} (rail.re fresh=${railReUpdated}), 16-car=${cars16Count}, elapsed=${elapsedSec}s`,
   );
 
   // Safety circuit breaker: never overwrite production dataset if < MIN_VALID_TRAINS

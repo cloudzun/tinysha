@@ -1213,6 +1213,163 @@ body {
     0 0 12px rgba(129, 140, 248, 0.34);
 }
 
+/* ========== HSR Inspector Timetable ========== */
+
+.hsr-direction-line {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: #bae6fd;
+  margin-bottom: 4px;
+  line-height: 1.35;
+}
+
+.hsr-timetable-section {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.hsr-timetable-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #cbd5e1;
+  margin-bottom: 6px;
+}
+
+.hsr-timetable-wrap {
+  max-height: 210px;
+  overflow-y: auto;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(2, 6, 23, 0.44);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
+}
+
+.hsr-timetable-wrap::-webkit-scrollbar {
+  width: 5px;
+}
+
+.hsr-timetable-wrap::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 999px;
+}
+
+.hsr-timetable-wrap::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.hsr-tt-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10.5px;
+  table-layout: fixed;
+}
+
+.hsr-tt-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: rgba(15, 23, 42, 0.96);
+  color: var(--pill-muted);
+  font-size: 9.5px;
+  font-weight: 600;
+  text-align: left;
+  padding: 5px 4px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  white-space: nowrap;
+}
+
+.hsr-tt-table th:first-child,
+.hsr-tt-table td:first-child {
+  width: 30px;
+  text-align: center;
+  padding-left: 6px;
+}
+
+.hsr-tt-table th:nth-child(3),
+.hsr-tt-table td:nth-child(3),
+.hsr-tt-table th:nth-child(4),
+.hsr-tt-table td:nth-child(4) {
+  width: 44px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.hsr-tt-table th:nth-child(5),
+.hsr-tt-table td:nth-child(5) {
+  width: 40px;
+  text-align: right;
+  padding-right: 7px;
+  white-space: nowrap;
+}
+
+.hsr-tt-row {
+  border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+  transition: background 0.12s ease;
+}
+
+.hsr-tt-row:last-child {
+  border-bottom: none;
+}
+
+.hsr-tt-row td {
+  padding: 5px 4px;
+  vertical-align: middle;
+  line-height: 1.25;
+}
+
+.hsr-tt-station {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.hsr-tt-station-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hsr-tt-row.passed {
+  color: rgba(148, 163, 184, 0.56);
+}
+
+.hsr-tt-row.current {
+  background: rgba(56, 189, 248, 0.15);
+  color: #e0f2fe;
+  font-weight: 600;
+}
+
+.hsr-tt-row.current td:first-child {
+  box-shadow: inset 3px 0 0 #38bdf8;
+  color: #38bdf8;
+}
+
+.hsr-tt-row.upcoming {
+  color: #f1f5f9;
+}
+
+.hsr-hub-pill {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.2);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 @media (max-width: 960px) {
   .hud-top-right {
     justify-content: flex-start;

@@ -1,9 +1,7 @@
 import {
   FALLBACK_AOH_TRAINS,
   formatMinHHMM,
-  getShanghaiMinutesOfDay,
   matchesTrainCode,
-  splitTrainCodes,
   type AohTrainLite,
 } from '../data/hsrTrains';
 import {
@@ -53,6 +51,11 @@ export interface HsrTrain {
   schedTimeStr: string;
   prevStation?: string;
   nextStation?: string;
+  role: AohTrainLite['role'];
+  arriveTimeStr: string;
+  departTimeStr: string;
+  directionLabel: string;
+  stops?: [string, string, string][];
 }
 
 export interface MetroTrain {
@@ -137,48 +140,275 @@ export interface GroundServiceVehicle {
 export type TrafficLightPhase = 'NS_GREEN' | 'YELLOW' | 'EW_GREEN';
 
 const PLATFORM_STOP_PROGRESS = 0.54;
+const RUN_WINDOW_MIN = 2.5;
+const ORIG_BOARD_LEAD_MIN = 10;
+const TERM_DWELL_MIN = 6;
+const SHANGHAI_OFFSET_MS = 8 * 60 * 60_000;
 
-const NORTH_CORRIDOR_STATIONS = [
-  '北京', '南京', '苏州', '无锡', '常州', '镇江', '徐州', '济南', '天津',
-  '合肥', '蚌埠', '武汉', '汉口', '郑州', '西安', '太原', '青岛', '连云港',
-  '盐城', '南通', '扬州', '泰州', '昆山', '宿迁', '淮安', '商丘', '石家庄',
+// North throat (progress = 0, y = +2350): Jinghu HSR, Huning Intercity, Husutong, Huning Yanjiang
+const NORTH_ADJACENT_STATIONS = new Set<string>([
+  '安亭北', '安亭西', '太仓', '太仓南', '常熟', '张家港', '南通', '南通西', '盐城',
+  '昆山南', '阳澄湖', '苏州园区', '苏州', '苏州北', '无锡', '无锡东', '武进', '常州北',
+  '镇江南', '南京南', '上海西', '上海', '花桥', '丹阳', '丹阳北', '戚墅堰', '惠山', '常州',
+]);
+
+// South throat (progress = 1, y = -2350): Hukun HSR, Husuhu HSR (including 苏州南/练塘/盛泽/湖州南浔/湖州东)
+const SOUTH_ADJACENT_STATIONS = new Set<string>([
+  '上海松江', '松江南', '练塘', '苏州南', '盛泽', '湖州南浔', '湖州东', '金山北',
+  '嘉善南', '嘉兴南', '桐乡', '海宁西', '临平南', '杭州东', '杭州', '杭州西', '杭州南', '松江',
+]);
+
+// South fallback keywords MUST be checked before North so '苏州南' (沪苏湖) is never matched as '苏州' (北咽喉).
+const SOUTH_CORRIDOR_KEYWORDS = [
+  '苏州南', '练塘', '盛泽', '湖州', '南浔', '松江', '金山北', '嘉善', '嘉兴', '桐乡', '海宁', '临平',
+  '杭州', '宁波', '温州', '台州', '金华', '义乌', '衢州', '上饶', '南昌', '长沙', '昆明', '贵阳',
+  '广州', '深圳', '香港', '福州', '厦门', '绍兴', '黄山', '千岛湖', '苍南', '瑞安', '丽水', '温岭',
+  '宁海', '玉环', '横店', '乐清', '永康', '江山', '兰溪', '赣州', '南宁', '湛江', '邵阳', '张家界',
+  '湘潭', '武平', '宣城', '六盘水',
 ];
 
-const SOUTH_CORRIDOR_STATIONS = [
-  '杭州', '宁波', '温州', '台州', '嘉兴', '嘉善', '松江', '金华', '义乌',
-  '衢州', '上饶', '南昌', '长沙', '昆明', '贵阳', '广州', '深圳', '福州',
-  '厦门', '绍兴', '湖州', '黄山', '千岛湖', '苍南', '瑞安', '丽水', '苍南',
+const NORTH_CORRIDOR_KEYWORDS = [
+  '北京', '南京', '苏州', '无锡', '常州', '镇江', '徐州', '济南', '天津', '合肥', '蚌埠', '武汉',
+  '汉口', '郑州', '西安', '太原', '青岛', '连云港', '盐城', '南通', '扬州', '泰州', '昆山', '宿迁',
+  '淮安', '商丘', '石家庄', '太仓', '常熟', '张家港', '安亭', '阳澄湖', '武进', '丹阳', '江阴',
+  '花桥', '戚墅堰', '惠山', '兰州', '银川', '西宁', '威海', '大连', '长春', '哈尔滨', '沈阳',
+  '吉林', '丹东', '亳州', '界首', '焦作', '六安', '庐江', '安庆', '铜陵', '成都', '重庆', '沙坪坝',
+  '泸州', '十堰',
 ];
 
-function stationMatches(name: string | undefined, list: string[]): boolean {
-  if (!name) return false;
-  return list.some((k) => name.includes(k));
+export function resolveStationThroat(
+  stationName: string | undefined,
+  fallbackYard?: AohTrainLite['yard'],
+): 'NORTH' | 'SOUTH' | null {
+  const trimmed = stationName?.trim();
+  if (trimmed) {
+    if (SOUTH_ADJACENT_STATIONS.has(trimmed)) return 'SOUTH';
+    if (NORTH_ADJACENT_STATIONS.has(trimmed)) return 'NORTH';
+    if (SOUTH_CORRIDOR_KEYWORDS.some((k) => trimmed.includes(k))) return 'SOUTH';
+    if (NORTH_CORRIDOR_KEYWORDS.some((k) => trimmed.includes(k))) return 'NORTH';
+  }
+  if (fallbackYard === 'HIGH_SPEED') return 'NORTH';
+  if (fallbackYard === 'COMPREHENSIVE') return 'SOUTH';
+  return null;
 }
 
-function inferTrainDirection(rec: AohTrainLite, fallbackIdx: number): 'NORTH' | 'SOUTH' {
+export function resolveTrainThroats(rec: AohTrainLite): {
+  arriveThroat: 'NORTH' | 'SOUTH' | null;
+  departThroat: 'NORTH' | 'SOUTH' | null;
+} {
   if (rec.role === 'ORIGINATING') {
-    if (stationMatches(rec.nextStation, NORTH_CORRIDOR_STATIONS) || stationMatches(rec.endStation, NORTH_CORRIDOR_STATIONS)) {
-      return 'NORTH';
-    }
-    if (stationMatches(rec.nextStation, SOUTH_CORRIDOR_STATIONS) || stationMatches(rec.endStation, SOUTH_CORRIDOR_STATIONS)) {
-      return 'SOUTH';
-    }
-  } else if (rec.role === 'TERMINATING') {
-    if (stationMatches(rec.prevStation, NORTH_CORRIDOR_STATIONS) || stationMatches(rec.startStation, NORTH_CORRIDOR_STATIONS)) {
-      return 'SOUTH';
-    }
-    if (stationMatches(rec.prevStation, SOUTH_CORRIDOR_STATIONS) || stationMatches(rec.startStation, SOUTH_CORRIDOR_STATIONS)) {
-      return 'NORTH';
-    }
-  } else {
-    if (stationMatches(rec.nextStation, NORTH_CORRIDOR_STATIONS) || stationMatches(rec.endStation, NORTH_CORRIDOR_STATIONS)) {
-      return 'NORTH';
-    }
-    if (stationMatches(rec.nextStation, SOUTH_CORRIDOR_STATIONS) || stationMatches(rec.endStation, SOUTH_CORRIDOR_STATIONS)) {
-      return 'SOUTH';
-    }
+    const departThroat =
+      resolveStationThroat(rec.nextStation) ??
+      resolveStationThroat(rec.endStation, rec.yard) ??
+      (rec.yard === 'HIGH_SPEED' ? 'NORTH' : 'SOUTH');
+    return { arriveThroat: null, departThroat };
   }
-  return fallbackIdx % 2 === 0 ? 'NORTH' : 'SOUTH';
+  if (rec.role === 'TERMINATING') {
+    const arriveThroat =
+      resolveStationThroat(rec.prevStation) ??
+      resolveStationThroat(rec.startStation, rec.yard) ??
+      (rec.yard === 'HIGH_SPEED' ? 'NORTH' : 'SOUTH');
+    return { arriveThroat, departThroat: null };
+  }
+
+  let arriveThroat =
+    resolveStationThroat(rec.prevStation) ?? resolveStationThroat(rec.startStation);
+  let departThroat =
+    resolveStationThroat(rec.nextStation) ?? resolveStationThroat(rec.endStation);
+
+  if (!arriveThroat && departThroat) {
+    arriveThroat = departThroat === 'NORTH' ? 'SOUTH' : 'NORTH';
+  } else if (!departThroat && arriveThroat) {
+    departThroat = arriveThroat === 'NORTH' ? 'SOUTH' : 'NORTH';
+  } else if (!arriveThroat && !departThroat) {
+    arriveThroat = rec.yard === 'HIGH_SPEED' ? 'NORTH' : 'SOUTH';
+    departThroat = arriveThroat === 'NORTH' ? 'SOUTH' : 'NORTH';
+  }
+
+  return { arriveThroat, departThroat };
+}
+
+function buildHsrDirectionLabel(
+  role: AohTrainLite['role'],
+  arriveThroat: 'NORTH' | 'SOUTH' | null,
+  departThroat: 'NORTH' | 'SOUTH' | null,
+): string {
+  if (role === 'ORIGINATING') {
+    return departThroat === 'NORTH' ? '北上 · 经北咽喉发车' : '南下 · 经南咽喉发车';
+  }
+  if (role === 'TERMINATING') {
+    return arriveThroat === 'NORTH' ? '北来终到 · 经北咽喉进站' : '南来终到 · 经南咽喉进站';
+  }
+  if (arriveThroat === 'SOUTH' && departThroat === 'NORTH') {
+    return '南来北往 · 经停';
+  }
+  if (arriveThroat === 'NORTH' && departThroat === 'SOUTH') {
+    return '北来南往 · 经停';
+  }
+  return arriveThroat === 'NORTH' ? '北咽喉折返 · 经停' : '南咽喉折返 · 经停';
+}
+
+function getShanghaiMinutesFloat(date: Date): number {
+  const shifted = new Date(date.getTime() + SHANGHAI_OFFSET_MS);
+  return (
+    shifted.getUTCHours() * 60 +
+    shifted.getUTCMinutes() +
+    (shifted.getUTCSeconds() + shifted.getUTCMilliseconds() / 1000) / 60
+  );
+}
+
+function signedMinuteDiff(targetMin: number, nowMinFloat: number): number {
+  let diff = nowMinFloat - targetMin;
+  while (diff > 720) diff -= 1440;
+  while (diff < -720) diff += 1440;
+  return diff;
+}
+
+interface HsrKinematics {
+  status: HsrTrain['status'];
+  progress: number;
+  direction: 'NORTH' | 'SOUTH';
+  speedKmh: number;
+  dwellRemainingSec: number;
+  arriveThroat: 'NORTH' | 'SOUTH' | null;
+  departThroat: 'NORTH' | 'SOUTH' | null;
+}
+
+function evaluateHsrKinematics(rec: AohTrainLite, nowMinFloat: number): HsrKinematics | null {
+  const { arriveThroat, departThroat } = resolveTrainThroats(rec);
+  const P = PLATFORM_STOP_PROGRESS;
+
+  const evalOriginating = (depMin: number, depThroat: 'NORTH' | 'SOUTH'): HsrKinematics | null => {
+    const diff = signedMinuteDiff(depMin, nowMinFloat);
+    if (diff >= -ORIG_BOARD_LEAD_MIN && diff < 0) {
+      return {
+        status: 'BOARDING',
+        progress: P,
+        direction: depThroat,
+        speedKmh: 0,
+        dwellRemainingSec: Math.max(0, Math.round(-diff * 60)),
+        arriveThroat: null,
+        departThroat: depThroat,
+      };
+    }
+    if (diff >= 0 && diff <= RUN_WINDOW_MIN) {
+      const u = diff / RUN_WINDOW_MIN;
+      const frac = u * u;
+      const progress = depThroat === 'NORTH' ? P * (1 - frac) : P + (1 - P) * frac;
+      return {
+        status: 'DEPARTING',
+        progress,
+        direction: depThroat,
+        speedKmh: Math.round(Math.min(240, 20 + u * 210)),
+        dwellRemainingSec: 0,
+        arriveThroat: null,
+        departThroat: depThroat,
+      };
+    }
+    return null;
+  };
+
+  const evalTerminating = (arrMin: number, arrThroat: 'NORTH' | 'SOUTH'): HsrKinematics | null => {
+    const diff = signedMinuteDiff(arrMin, nowMinFloat);
+    const inDirection: 'NORTH' | 'SOUTH' = arrThroat === 'NORTH' ? 'SOUTH' : 'NORTH';
+    if (diff >= -RUN_WINDOW_MIN && diff < 0) {
+      const u = (diff + RUN_WINDOW_MIN) / RUN_WINDOW_MIN;
+      const frac = 1 - (1 - u) * (1 - u);
+      const progress = arrThroat === 'NORTH' ? frac * P : 1 - frac * (1 - P);
+      return {
+        status: 'ARRIVING',
+        progress,
+        direction: inDirection,
+        speedKmh: Math.round(Math.max(12, (1 - u) * 185)),
+        dwellRemainingSec: 0,
+        arriveThroat: arrThroat,
+        departThroat: null,
+      };
+    }
+    if (diff >= 0 && diff <= TERM_DWELL_MIN) {
+      return {
+        status: 'BOARDING',
+        progress: P,
+        direction: inDirection,
+        speedKmh: 0,
+        dwellRemainingSec: Math.max(0, Math.round((TERM_DWELL_MIN - diff) * 60)),
+        arriveThroat: arrThroat,
+        departThroat: null,
+      };
+    }
+    return null;
+  };
+
+  if (rec.role === 'ORIGINATING') {
+    if (rec.aohDepartMin === null || !departThroat) return null;
+    return evalOriginating(rec.aohDepartMin, departThroat);
+  }
+
+  if (rec.role === 'TERMINATING') {
+    if (rec.aohArriveMin === null || !arriveThroat) return null;
+    return evalTerminating(rec.aohArriveMin, arriveThroat);
+  }
+
+  // THROUGH
+  const arrMin = rec.aohArriveMin;
+  const depMin = rec.aohDepartMin;
+  if (arrMin === null && depMin === null) return null;
+  if (arrMin === null && depMin !== null && departThroat) {
+    return evalOriginating(depMin, departThroat);
+  }
+  if (depMin === null && arrMin !== null && arriveThroat) {
+    return evalTerminating(arrMin, arriveThroat);
+  }
+  if (arrMin === null || depMin === null || !arriveThroat || !departThroat) return null;
+
+  let dwellMin = depMin - arrMin;
+  if (dwellMin < 0) dwellMin += 1440;
+  const diffFromA = signedMinuteDiff(arrMin, nowMinFloat);
+
+  if (diffFromA >= -RUN_WINDOW_MIN && diffFromA < 0) {
+    const u = (diffFromA + RUN_WINDOW_MIN) / RUN_WINDOW_MIN;
+    const frac = 1 - (1 - u) * (1 - u);
+    const progress = arriveThroat === 'NORTH' ? frac * P : 1 - frac * (1 - P);
+    const inDirection: 'NORTH' | 'SOUTH' = arriveThroat === 'NORTH' ? 'SOUTH' : 'NORTH';
+    return {
+      status: 'ARRIVING',
+      progress,
+      direction: inDirection,
+      speedKmh: Math.round(Math.max(12, (1 - u) * 185)),
+      dwellRemainingSec: 0,
+      arriveThroat,
+      departThroat,
+    };
+  }
+
+  if (diffFromA >= 0 && diffFromA < dwellMin) {
+    return {
+      status: 'BOARDING',
+      progress: P,
+      direction: departThroat,
+      speedKmh: 0,
+      dwellRemainingSec: Math.max(0, Math.round((dwellMin - diffFromA) * 60)),
+      arriveThroat,
+      departThroat,
+    };
+  }
+
+  if (diffFromA >= dwellMin && diffFromA <= dwellMin + RUN_WINDOW_MIN) {
+    const u = (diffFromA - dwellMin) / RUN_WINDOW_MIN;
+    const frac = u * u;
+    const progress = departThroat === 'NORTH' ? P * (1 - frac) : P + (1 - P) * frac;
+    return {
+      status: 'DEPARTING',
+      progress,
+      direction: departThroat,
+      speedKmh: Math.round(Math.min(240, 20 + u * 210)),
+      dwellRemainingSec: 0,
+      arriveThroat,
+      departThroat,
+    };
+  }
+
+  return null;
 }
 
 function mapTrackToIndex(yard: AohTrainLite['yard'], track: number): number {
@@ -328,13 +558,6 @@ function samplePolyline(
   return { x, y, heading };
 }
 
-function wrappedMinuteDiff(targetMin: number, nowMin: number): number {
-  let diff = targetMin - nowMin;
-  if (diff > 720) diff -= 1440;
-  if (diff < -720) diff += 1440;
-  return diff;
-}
-
 export class HongqiaoTransitSimulator {
   public hsrTrains: HsrTrain[] = [];
   public metroTrains: MetroTrain[] = [];
@@ -344,10 +567,10 @@ export class HongqiaoTransitSimulator {
   public groundVehicles: GroundServiceVehicle[] = [];
   public trafficLightPhase: TrafficLightPhase = 'NS_GREEN';
   private lightTimerSec = 0;
-  private nextHsrId = 1;
   private syncCooldownSec = 0;
   private hsrCatalog: AohTrainLite[] = [...FALLBACK_AOH_TRAINS];
-  private hsrCatalogCursor = 0;
+  private hsrTrackAssignments = new Map<string, number>();
+  private prevHsrStatus = new Map<string, HsrTrain['status']>();
   private boardSyncAccumSec = 0;
   private simNowDate: Date | null = null;
   private dispatchedMetroTrips: MetroTrain[] = [];
@@ -416,7 +639,7 @@ export class HongqiaoTransitSimulator {
     this.syncScheduledMetro(effective);
     this.syncScheduledBuses(effective);
     if (reseedHsr && this.hsrCatalog.length > 0) {
-      this.applyHsrTimetable(this.hsrCatalog, effective);
+      this.syncScheduledHsr(effective, false);
     }
   }
 
@@ -438,81 +661,110 @@ export class HongqiaoTransitSimulator {
   public applyHsrTimetable(trains: AohTrainLite[], nowDate: Date = this.currentNowDate()): void {
     const catalog = trains.length > 0 ? trains : FALLBACK_AOH_TRAINS;
     this.hsrCatalog = catalog;
-    this.hsrTrains = [];
+    this.syncScheduledHsr(nowDate, false);
+  }
 
-    const nowMin = getShanghaiMinutesOfDay(nowDate);
-    const ranked = catalog
-      .map((rec, idx) => {
-        const refMin = rec.aohDepartMin ?? rec.aohArriveMin ?? 720;
-        const diff = wrappedMinuteDiff(refMin, nowMin);
-        return { rec, idx, diff, absDiff: Math.abs(diff) };
-      })
-      .sort((a, b) => a.absDiff - b.absDiff);
+  private syncScheduledHsr(nowDate: Date = this.currentNowDate(), emitEvents = false): void {
+    const nowMinFloat = getShanghaiMinutesFloat(nowDate);
+    const activeEntries: { id: string; rec: AohTrainLite; kin: HsrKinematics }[] = [];
+    const seenIds = new Set<string>();
+
+    for (const rec of this.hsrCatalog) {
+      const id = `hsr-${rec.trainCode}`;
+      if (seenIds.has(id)) continue;
+      const kin = evaluateHsrKinematics(rec, nowMinFloat);
+      if (!kin) continue;
+      seenIds.add(id);
+      activeEntries.push({ id, rec, kin });
+    }
+
+    // Deterministic order so track allocation stays reproducible across runs
+    activeEntries.sort((a, b) => a.rec.trainCode.localeCompare(b.rec.trainCode));
+
+    // Release visual tracks for trains that have exited the station window
+    for (const id of [...this.hsrTrackAssignments.keys()]) {
+      if (!seenIds.has(id)) {
+        this.hsrTrackAssignments.delete(id);
+      }
+    }
 
     const usedTracks = new Set<number>();
-    const targetCount = Math.min(14, ranked.length);
+    const assignedInFrame = new Set<string>();
 
-    for (let i = 0; i < targetCount; i++) {
-      const { rec, idx, diff } = ranked[i];
-      let trackIdx = mapTrackToIndex(rec.yard, rec.track);
+    // Pass 1: preserve already-assigned tracks for continuing active trains (prevents track jumping)
+    for (const entry of activeEntries) {
+      const existingTrack = this.hsrTrackAssignments.get(entry.id);
+      if (existingTrack !== undefined && !usedTracks.has(existingTrack)) {
+        usedTracks.add(existingTrack);
+        assignedInFrame.add(entry.id);
+      }
+    }
+
+    // Pass 2: assign preferred or nearest free visual track for newly active trains
+    for (const entry of activeEntries) {
+      if (assignedInFrame.has(entry.id)) continue;
+      let trackIdx = mapTrackToIndex(entry.rec.yard, entry.rec.track);
       if (usedTracks.has(trackIdx)) {
         for (let offset = 1; offset < RAIL_TRACKS.length; offset++) {
-          const right = (trackIdx + offset) % RAIL_TRACKS.length;
-          if (!usedTracks.has(right)) {
+          const right = trackIdx + offset;
+          if (right < RAIL_TRACKS.length && !usedTracks.has(right)) {
             trackIdx = right;
             break;
           }
-          const left = (trackIdx - offset + RAIL_TRACKS.length) % RAIL_TRACKS.length;
-          if (!usedTracks.has(left)) {
+          const left = trackIdx - offset;
+          if (left >= 0 && !usedTracks.has(left)) {
             trackIdx = left;
             break;
           }
         }
       }
       usedTracks.add(trackIdx);
-
-      const dir = inferTrainDirection(rec, idx);
-      let status: HsrTrain['status'];
-      let progress: number;
-      if (i < 5 || Math.abs(diff) <= 4) {
-        status = 'BOARDING';
-        progress = PLATFORM_STOP_PROGRESS + ((i % 3) - 1) * 0.012;
-      } else if (diff > 4) {
-        status = 'ARRIVING';
-        const offset = 0.08 + ((i * 7) % 34) / 100;
-        progress = dir === 'NORTH' ? PLATFORM_STOP_PROGRESS + offset : PLATFORM_STOP_PROGRESS - offset;
-      } else {
-        status = 'DEPARTING';
-        const offset = 0.06 + ((i * 9) % 36) / 100;
-        progress = dir === 'NORTH' ? PLATFORM_STOP_PROGRESS - offset : PLATFORM_STOP_PROGRESS + offset;
-      }
-
-      this.hsrTrains.push(this.buildHsrTrain(rec, trackIdx, dir, status, progress));
+      this.hsrTrackAssignments.set(entry.id, trackIdx);
     }
-    this.hsrCatalogCursor = targetCount % catalog.length;
+
+    const nextTrains: HsrTrain[] = [];
+    const nextStatusMap = new Map<string, HsrTrain['status']>();
+
+    for (const entry of activeEntries) {
+      const trackIdx =
+        this.hsrTrackAssignments.get(entry.id) ??
+        mapTrackToIndex(entry.rec.yard, entry.rec.track);
+      const train = this.buildHsrTrain(entry.rec, trackIdx, entry.kin);
+      nextTrains.push(train);
+      nextStatusMap.set(train.id, train.status);
+
+      if (emitEvents) {
+        const prevStatus = this.prevHsrStatus.get(train.id);
+        if (prevStatus === 'BOARDING' && train.status === 'DEPARTING') {
+          this.onHsrDepartCallback?.(train);
+        }
+      }
+    }
+
+    this.hsrTrains = nextTrains;
+    this.prevHsrStatus = nextStatusMap;
   }
 
   public dispatchHsrTrain(trainCode: string): HsrTrain | null {
     const existing = this.hsrTrains.find((t) => matchesTrainCode(t.trainNo, trainCode));
     if (existing) return existing;
 
-    const idx = this.hsrCatalog.findIndex((t) => matchesTrainCode(t.trainCode, trainCode));
-    if (idx < 0) return null;
+    const rec = this.hsrCatalog.find((t) => matchesTrainCode(t.trainCode, trainCode));
+    if (!rec) return null;
 
-    const rec = this.hsrCatalog[idx];
+    const { arriveThroat, departThroat } = resolveTrainThroats(rec);
+    const direction: 'NORTH' | 'SOUTH' =
+      departThroat ?? (arriveThroat === 'NORTH' ? 'SOUTH' : 'NORTH');
     const trackIdx = mapTrackToIndex(rec.yard, rec.track);
-    const dir = inferTrainDirection(rec, idx);
-    const spawned = this.buildHsrTrain(rec, trackIdx, dir, 'BOARDING', 0.48);
-    spawned.dwellRemainingSec = 12;
-
-    if (this.hsrTrains.length >= 16) {
-      const replaceableIdx = this.hsrTrains.findIndex((t) => t.status === 'DEPARTING');
-      if (replaceableIdx >= 0) {
-        this.hsrTrains.splice(replaceableIdx, 1);
-      } else {
-        this.hsrTrains.shift();
-      }
-    }
+    const spawned = this.buildHsrTrain(rec, trackIdx, {
+      status: 'BOARDING',
+      progress: PLATFORM_STOP_PROGRESS,
+      direction,
+      speedKmh: 0,
+      dwellRemainingSec: 120,
+      arriveThroat,
+      departThroat,
+    });
     this.hsrTrains.push(spawned);
     return spawned;
   }
@@ -520,30 +772,32 @@ export class HongqiaoTransitSimulator {
   private buildHsrTrain(
     rec: AohTrainLite,
     trackIndex: number,
-    direction: 'NORTH' | 'SOUTH',
-    status: HsrTrain['status'],
-    progress: number,
+    kin: HsrKinematics,
   ): HsrTrain {
-    const clampedProgress = Math.max(0, Math.min(1, progress));
+    const clampedProgress = Math.max(0, Math.min(1, kin.progress));
     const track = RAIL_TRACKS[trackIndex];
     const sampled = samplePolyline(track.points, clampedProgress);
     const model: 'CR400AF' | 'CR400BF' = rec.emuModel.includes('AF') ? 'CR400AF' : 'CR400BF';
+    const arriveTimeStr =
+      rec.role === 'ORIGINATING' ? '始发' : formatMinHHMM(rec.aohArriveMin);
+    const departTimeStr =
+      rec.role === 'TERMINATING' ? '终到' : formatMinHHMM(rec.aohDepartMin);
 
     return {
-      id: `hsr-${this.nextHsrId++}`,
+      id: `hsr-${rec.trainCode}`,
       trainNo: rec.trainCode,
       model,
       route: `${rec.startStation} → ${rec.endStation}`,
       trackIndex,
       platform: `${rec.track}站台`,
-      direction,
+      direction: kin.direction,
       progress: clampedProgress,
-      speedKmh: status === 'BOARDING' ? 0 : 120,
-      status,
-      dwellRemainingSec: status === 'BOARDING' ? 7 + Math.random() * 12 : 0,
+      speedKmh: kin.speedKmh,
+      status: kin.status,
+      dwellRemainingSec: kin.dwellRemainingSec,
       x: sampled.x,
       y: sampled.y,
-      heading: direction === 'SOUTH' ? sampled.heading : (sampled.heading + 180) % 360,
+      heading: kin.direction === 'SOUTH' ? sampled.heading : (sampled.heading + 180) % 360,
       carCount: rec.carCount,
       emuModel: rec.emuModel,
       emuNos: rec.emuNos,
@@ -554,33 +808,12 @@ export class HongqiaoTransitSimulator {
       schedTimeStr: formatMinHHMM(rec.aohDepartMin ?? rec.aohArriveMin),
       prevStation: rec.prevStation,
       nextStation: rec.nextStation,
+      role: rec.role,
+      arriveTimeStr,
+      departTimeStr,
+      directionLabel: buildHsrDirectionLabel(rec.role, kin.arriveThroat, kin.departThroat),
+      stops: rec.stops,
     };
-  }
-
-  private nextCatalogTrainForRespawn(): { rec: AohTrainLite; idx: number } {
-    const nowMin = getShanghaiMinutesOfDay(this.currentNowDate());
-    const activeTokens = new Set<string>();
-    for (const t of this.hsrTrains) {
-      for (const token of splitTrainCodes(t.trainNo)) {
-        activeTokens.add(token.toUpperCase());
-      }
-    }
-    const len = this.hsrCatalog.length;
-    for (let k = 0; k < len; k++) {
-      const idx = (this.hsrCatalogCursor + k) % len;
-      const rec = this.hsrCatalog[idx];
-      if (splitTrainCodes(rec.trainCode).some((token) => activeTokens.has(token.toUpperCase()))) {
-        continue;
-      }
-      const refMin = rec.aohDepartMin ?? rec.aohArriveMin ?? nowMin;
-      if (Math.abs(wrappedMinuteDiff(refMin, nowMin)) <= 120 || k > len - 15) {
-        this.hsrCatalogCursor = (idx + 1) % len;
-        return { rec, idx };
-      }
-    }
-    const idx = this.hsrCatalogCursor % len;
-    this.hsrCatalogCursor = (idx + 1) % len;
-    return { rec: this.hsrCatalog[idx], idx };
   }
 
   private resolveMetroBoardMatch(
@@ -920,50 +1153,8 @@ export class HongqiaoTransitSimulator {
       this.boardSyncAccumSec = 0;
     }
 
-    // 1. Update HSR trains (station platform canopy center lies around progress 0.54)
-    for (const train of this.hsrTrains) {
-      const travelSign = train.direction === 'NORTH' ? -1 : 1; // points go North(0) -> South(1)
-
-      if (train.status === 'BOARDING') {
-        train.speedKmh = 0;
-        train.dwellRemainingSec -= dt;
-        if (train.dwellRemainingSec <= 0) {
-          train.status = 'DEPARTING';
-          this.onHsrDepartCallback?.(train);
-        }
-      } else {
-        const distFromStation = Math.abs(train.progress - PLATFORM_STOP_PROGRESS);
-        const targetKmh =
-          train.status === 'ARRIVING'
-            ? Math.max(25, Math.min(180, distFromStation * 700))
-            : Math.min(250, 30 + distFromStation * 680);
-        train.speedKmh += (targetKmh - train.speedKmh) * Math.min(1, dt * 2.5);
-        const speedNorm = (train.speedKmh / 3.6) / 4750; // track ~4750m long
-        train.progress += travelSign * speedNorm * dt;
-
-        if (train.status === 'ARRIVING' && Math.abs(train.progress - PLATFORM_STOP_PROGRESS) < 0.015) {
-          train.status = 'BOARDING';
-          train.progress = PLATFORM_STOP_PROGRESS;
-          train.speedKmh = 0;
-          train.dwellRemainingSec = 8 + Math.random() * 14;
-        } else if (train.progress < -0.05 || train.progress > 1.05) {
-          const { rec, idx } = this.nextCatalogTrainForRespawn();
-          const newDir = inferTrainDirection(rec, idx);
-          const newTrackIdx = mapTrackToIndex(rec.yard, rec.track);
-          const startProgress = newDir === 'NORTH' ? 1.02 : -0.02;
-          const replacement = this.buildHsrTrain(rec, newTrackIdx, newDir, 'ARRIVING', startProgress);
-          replacement.id = train.id;
-          replacement.speedKmh = 160;
-          Object.assign(train, replacement);
-        }
-      }
-
-      const activeTrack = RAIL_TRACKS[train.trackIndex];
-      const sampled = samplePolyline(activeTrack.points, Math.max(0, Math.min(1, train.progress)));
-      train.x = sampled.x;
-      train.y = sampled.y;
-      train.heading = train.direction === 'SOUTH' ? sampled.heading : (sampled.heading + 180) % 360;
-    }
+    // 1. Schedule-driven HSR trains (deterministic by Shanghai sim clock, platform stop at 0.54)
+    this.syncScheduledHsr(this.currentNowDate(), true);
 
     // 2. Schedule-driven Metro & Airport Link trains + despawn cleanly at exit boundary
     this.syncScheduledMetro(this.currentNowDate(), dt);
