@@ -1,24 +1,63 @@
 # TinySHA · 微缩上海虹桥国际机场与枢纽实时仿真
 
-> 灵感来自 Hacker News 热门项目 [Tiny SFO](https://tinysfo.com/)，本项目是一个使用 **Vite + TypeScript + 原生 HTML5 Canvas 2D** 构建的微缩机场与空铁联运综合枢纽交互式教学范例，覆盖 **上海虹桥国际机场（`ZSSS` / `SHA`）T1 / T2 / 公务机基地（FBO）**、**上海虹桥火车站** 及周边 **虹桥商务区与国家会展中心（四叶草）**。
+[![Live Demo](https://img.shields.io/badge/Live_Demo-tinysha.huaqloud.com-0ea5e9?style=flat-square)](https://tinysha.huaqloud.com/)
+[![Stack](https://img.shields.io/badge/Canvas_2D_%2B_TypeScript-Vite_6-3178c6?style=flat-square)](#核心特性)
+[![Dataset](https://img.shields.io/badge/内置样本-777_航班_%7C_620_高铁-10b981?style=flat-square)](#快速开始学生零门槛运行)
+[![Zero API Key](https://img.shields.io/badge/API_Key-免配置即开即玩-f59e0b?style=flat-square)](#快速开始学生零门槛运行)
+[![License: MIT](https://img.shields.io/badge/License-MIT-64748b?style=flat-square)](./LICENSE)
+
+> **[🌐 在线体验 TinySHA（https://tinysha.huaqloud.com/）](https://tinysha.huaqloud.com/)** — 零门槛打开即玩，免 API Key，内置 **777 班虹桥单日全景航班** + **620 趟虹桥站高铁时刻表** + **实时 `ZSSS` METAR 气象**。
 
 ---
 
-## 核心特性（教学亮点）
+## 项目背景与教学价值
 
-- **真实地理尺度与本地坐标投影**：以虹桥基准点（ARP `31.1980° N, 121.3340° E`）为原点构建米制平面坐标系，支持 WGS-84 经纬度与画布坐标双向互转（`latLonToWorld` / `worldToLatLon`）。
-- **ZSSS 双跑道与 777 班单日教学样本**：完整还原东跑道 `18L/36R`（沥青）与西跑道 `18R/36L`（混凝土）、真实 OSM 滑行道拓扑与停机位布局；内置 **777 班虹桥单日全景教学样本**（含进港 387 / 出港 390、T1 日韩港澳台航点、42 班 C919 及东航进博号/迪士尼/吉祥牡丹/湾流 G650 特绘编队），零 API Key 即开即用。
-- **上海虹桥站 16 股道与 620 趟去重跨线复兴号时刻表**：还原 **高速场 + 综合场共 16 股道** 与 **620 趟去重跨线列车时刻表**（[data/sample-aoh-trains-lite.json](./data/sample-aoh-trains-lite.json)），支持 8/16 节编组 `CR400AF`/`CR400BF` 智能复兴号与和谐号多涂装，采用半透明站台雨棚分离渲染，动车组进出站清晰透现。
+灵感来自 Hacker News 热门项目 [Tiny SFO](https://tinysfo.com/)，**TinySHA** 立足亚洲独有的 **上海虹桥综合交通枢纽**，将 **虹桥国际机场（`ZSSS` / `SHA` T1 / T2 / 公务机基地 FBO）**、**16 台 30 线上海虹桥火车站**、**地铁 2 / 10 / 17 号线与市域机场线**、**枢纽公交** 及周边 **虹桥商务区与国家会展中心（四叶草）** 浓缩于同一块实时画布。全栈采用 **零 3D 框架的原生 HTML5 Canvas 2D + TypeScript + Vite BFF**，非常适合作为高校与实训营的一体化工程教学案例：
+
+- **前端图形学与算法图论可视化**：从 WGS-84 本地米制投影、`Path2D` 几何缓存与 AABB 视口裁剪的 18 层 Canvas 2D 渲染管线，到带转弯惩罚的滑行道 Dijkstra 寻路与折线二分采样，抽象算法直接在画布上实时呈现。
+- **离散事件仿真与多模态真实数据贯通**：围绕 11 态航班状态机联动双跑道 / 单跑道 Mini ATC 调度、METAR 气象物理间隔与空铁换乘测算；内置脱敏教学快照实现零费用开箱体验，同时完整保留真实数据采集脚本与实况接入链路。
+- **全栈安全防护与工程测试闭环**：完整示范 Vite 开发期 BFF 代理、Cloudflare Pages 边缘函数、无 `eval` 字面量解析、SSRF 白名单、滑动窗口限流、DOM XSS 转义、Vitest 单元测试与 GitHub Actions CI，帮助学员建立生产级工程素养。
+
+---
+
+## 📚 教学与使用文档导航
+
+无论你是第一次打开页面体验、准备课堂演示，还是打算深挖源码、亲手复刻一座家乡机场，都可以按角色直达对应文档：
+
+| 文档 | 适用对象 / 阅读时机 | 核心内容 |
+| :--- | :--- | :--- |
+| [📖 简明操作手册（USER_GUIDE.md）](./docs/USER_GUIDE.md) | **初次体验 / 课堂演示必看** | 3 分钟上手 7 大核心玩法、界面分区、8 处彩蛋攻略与 FAQ |
+| [🛰️ 数据来源与采集管线（DATA_SOURCES.md）](./docs/DATA_SOURCES.md) | **了解真数据怎么来** | 航空/高铁/地铁/公交/OSM 6 大数据源、4 个离线采集脚本、策略 B 成本核算与合规红线 |
+| [🏗️ 系统架构与技术解析（ARCHITECTURE.md）](./docs/ARCHITECTURE.md) | **深入代码与原理** | 坐标投影、18 层渲染管线、Path2D/视口裁剪优化、11 态状态机与 BFF 安全防护 |
+| [🛠️ 从 0 到 1 复刻指南（REPLICATION_GUIDE.md）](./docs/REPLICATION_GUIDE.md) | **动手复刻自己的机场** | 6 步工程拆解、“换一座家乡机场”实战改造清单与 4 周教学排课大纲 |
+
+---
+
+## 核心特性
+
+### ① 多模态微缩枢纽底座
+- **真实地理尺度与双向坐标投影**：以虹桥基准点（ARP `31.1980° N, 121.3340° E`）为原点构建米制平面坐标系，支持 WGS-84 经纬度与画布坐标精确双向互转（`latLonToWorld` / `worldToLatLon`）。
+- **ZSSS 双跑道与 777 班单日教学样本**：还原东跑道 `18L/36R`（沥青）与西跑道 `18R/36L`（混凝土）、真实 OSM 滑行道拓扑与停机位布局；内置 **777 班虹桥单日全景教学样本**（[data/sample-sha-flights.json](./data/sample-sha-flights.json)，含进港 387 / 出港 390、T1 日韩港澳台航点、42 班 C919 及东航进博号 / 迪士尼 / 吉祥牡丹 / 湾流 G650 特绘编队），零 API Key 即开即用。
+- **上海虹桥站 16 股道与 620 趟去重跨线复兴号**：还原 **高速场 + 综合场共 16 股道** 与 **620 趟去重跨线列车时刻表**（[data/sample-aoh-trains-lite.json](./data/sample-aoh-trains-lite.json)），支持 8 / 16 节编组 `CR400AF` / `CR400BF` 智能复兴号与和谐号多涂装，采用半透明站台雨棚分离渲染，动车组进出站清晰透现。
 - **地下轨交 X 光与可点击站点时刻表**：提供地铁 **2 / 10 / 17 号线** 与 **市域机场线** 的地下 X 光透视层；地图常驻可点击地铁站与公交枢纽标牌，点击即可查看实时发车倒计时与首末班时刻表。
-- **OSM 建筑/滑行道/多级高架路网（按需懒加载）与城市地标**：真实提取 OSM 航站楼、候车厅、GTC、机库、滑行道与多级高架路网（`osm-roads.json` 异步代码分割按需加载，显著减小首屏体积），并精细绘制西侧 **国家会展中心（四叶草）**、**虹桥商务区核心建筑群**、71 路中运量 BRT 专道与 T2 出租车蓄车池。
-- **交互式空铁换乘路线模拟与风险评估**：选中任意航班或高铁车次后，自动推荐时间窗内可衔接的跨模态班次，结合步行通廊/地铁接驳与安检预留时间，输出 `充裕` / `紧凑` / `紧张` 三级风险评估，并在画布高亮动态空铁换乘流光路线。
+- **OSM 枢纽几何与周边城市地标**：真实提取 OSM 航站楼、候车厅、GTC、机库、滑行道与多级高架路网，并精细绘制西侧 **国家会展中心（四叶草）**、**虹桥商务区核心建筑群**、71 路中运量 BRT 专道与 T2 出租车蓄车池。
+
+### ② 交互仿真与 Mini ATC 演练
 - **Mini ATC 轻调度演练**：支持 **手动起飞放行许可**（跑道外 `HOLD_SHORT` 需人工核准后进跑道）、**单跑道混合演练**（关闭东跑道，西跑道实施起降互斥净空）、**塔台指令复飞（`GO_AROUND`）** 以及停机位加速顶推。
-- **气象物理联动与天气沙盒**：通过 BFF 代理获取 `aviationweather.gov` 实时 `ZSSS` METAR 报文并自动切换向北（`36L起 / 36R落`）或向南（`18R起 / 18L落`）跑道流向；内置天气沙盒（实况 / 晴 / 多云 / 轻雾 / 小雨 / 雷雨），真实联动五边进近与起飞放行间隔、雷雨风切变自动复飞以及雨雷声景。
-- **24 小时枢纽潮汐态势面板（AOC Telemetry）**：汇总航空/高铁 24 小时双柱潮汐分布（点击任意整点柱可一键跳转仿真时钟）、T1 / T2 / 远机位实时占用率与虹桥站 16 股道状态热力格。
-- **全局快捷搜索（`Cmd/Ctrl + K`）**：一键模糊检索全枢纽航班号、高铁车次、地铁/公交线路、站点、停机位、彩蛋与视角预设，回车直达追踪。
-- **空间化 Web Audio 声景**：零外部音频素材，纯 Web Audio API 合成机坪底噪、雨声滤波与远雷轰鸣、离场推力、接地轮胎声、高铁发车 IGBT 变频加速声与复飞拉起音效，按实体与相机距离/缩放自动衰减，后台切屏自动静音挂起（默认静音）。
-- **拍机纪念卡 PNG 导出、URL 视角同步与多端交互**：一键离屏合成带 ZSSS METAR 与跑道流向水印的拍机纪念卡（`tinysha-ZSSS-*.png`）；URL 参数双向同步视角、缩放、时刻与图层，方便分享机位；`localStorage` 持久化偏好与 **8 处虹桥彩蛋** 解锁进度，原生支持桌面滚轮与 **移动端双指捏合缩放**。
-- **进出港航显大屏（FIDS）与多数据源切换**：支持内置教学样本、飞常准（VariFlight AI MCP）实况班表与按需单机 GPS/实拍图、本地 RTL-SDR（`readsb` / `dump1090`）与 Flightradar24 API。
+- **气象物理联动与天气沙盒**：通过 BFF 代理获取 `aviationweather.gov` 实时 `ZSSS` METAR 报文并自动切换向北（`36L 起 / 36R 落`）或向南（`18R 起 / 18L 落`）跑道流向；内置天气沙盒（实况 / 晴 / 多云 / 轻雾 / 小雨 / 雷雨），真实联动五边进近与起飞放行间隔、雷雨风切变自动复飞以及雨雷声景。
+- **交互式空铁换乘路线模拟与风险评估**：选中任意航班或高铁车次后，自动推荐时间窗内可衔接的跨模态班次，结合步行通廊 / 地铁接驳与安检预留时间，输出 `充裕` / `紧凑` / `紧张` 三级风险评估，并在画布高亮动态空铁换乘流光路线。
+- **24 小时枢纽潮汐态势面板（AOC Telemetry）**：汇总航空 / 高铁 24 小时双柱潮汐分布（点击任意整点柱可一键跳转仿真时钟）、T1 / T2 / 远机位实时占用率与虹桥站 16 股道状态热力格。
+
+### ③ 视听体验与便捷工具
+- **全局快捷搜索（`Cmd / Ctrl + K`）**：一键模糊检索全枢纽航班号、高铁车次、地铁 / 公交线路、站点、停机位、彩蛋与视角预设，回车直达追踪。
+- **空间化 Web Audio 声景**：零外部音频素材，纯 Web Audio API 合成机坪底噪、雨声滤波与远雷轰鸣、离场推力、接地轮胎声、高铁发车 IGBT 变频加速声与复飞拉起音效，按实体与相机距离 / 缩放自动衰减，后台切屏自动静音挂起（默认静音）。
+- **拍机纪念卡 PNG 导出、URL 视角同步与多端交互**：一键离屏合成带 `ZSSS` METAR 与跑道流向水印的拍机纪念卡（`tinysha-ZSSS-*.png`）；URL 参数双向同步视角、缩放、时刻与图层，方便分享机位；`localStorage` 持久化偏好与 **8 处虹桥彩蛋** 解锁进度，原生支持桌面滚轮与 **移动端双指捏合缩放**。
+- **进出港航显大屏（FIDS）与多数据源切换**：内置实时滚动 FIDS 航显板，并支持一键切换内置教学样本、飞常准（VariFlight AI MCP）实况班表与按需单机 GPS / 实拍图、本地 RTL-SDR（`readsb` / `dump1090`）与 Flightradar24 API。
+
+### ④ 性能、安全与工程化
+- **高频 Canvas 渲染优化**：静态建筑与站台雨棚预编译为 `Path2D` 缓存，多级路网分桶绘制并配合 AABB 视口裁剪；`osm-roads.json` 采用动态 `import()` 异步代码分割按需懒加载，显著减小首屏体积。
+- **全栈安全与费用防护**：开发期 BFF 代理与 Cloudflare Pages 边缘函数隔离密钥与跨域请求；后端内置无 `eval` Python 字面量解析器、滑动窗口限流（`429` + `Retry-After`）、`/api/readsb` SSRF 主机白名单与磁盘/LRU 缓存（策略 B 防误扣费）；前端具备统一 HTML 转义防 DOM XSS（[src/ui/escapeHtml.ts](./src/ui/escapeHtml.ts)）与 `sessionStorage` 凭据隔离。
+- **完整测试与自动化 CI**：配备 6 组 Vitest 单元测试覆盖坐标投影、滑行道寻路、METAR 解析、航班状态机 / Mini ATC、空铁换乘及安全工具，并接入 GitHub Actions CI（[.github/workflows/ci.yml](./.github/workflows/ci.yml)）自动校验类型、单测与生产构建。
 
 ---
 
@@ -42,7 +81,7 @@
 ## 快速开始（学生零门槛运行）
 
 ### 环境要求
-- Node.js 18+（建议 v20/v22）与 npm
+- Node.js 18+（建议 v20 / v22）与 npm
 
 ### 1. 克隆并安装依赖
 ```bash
@@ -97,7 +136,11 @@ npm run build
 | Production branch | `main` |
 | Build command | `npm run build` |
 | Build output directory | `dist` |
-| 环境变量 | **无需配置**（请勿在线上暴露个人飞常准 Key） |
+| 环境变量 | 建议配置 `NODE_VERSION = 22`（匹配 `vite@6` / `vitest@5`）；**无需且切勿**配置个人飞常准 Key |
+
+> 💡 **部署提醒**：
+> - 请在 Cloudflare Pages 环境变量中设置 `NODE_VERSION = 22`，避免默认旧版 Node 环境与 `vite@6` / `vitest@5` 产生版本不兼容。
+> - Cloudflare Pages 及 CI 执行 `npm ci` 时强依赖锁文件一致性，更新依赖后务必同步提交 `package-lock.json`。
 
 ---
 
@@ -112,8 +155,10 @@ tinysha/
 │   ├── sample-aoh-trains-lite.json     # 620 趟上海虹桥站（AOH）去重跨线复兴号/和谐号教学时刻表
 │   └── sample-sha-flights.json         # 777 班虹桥单日全景教学样本（仅供教学实验，禁止商用分发）
 ├── docs/
-│   ├── ARCHITECTURE.md                 # 系统架构、坐标系、性能优化、状态机、安全防护与渲染管线解析
-│   └── DATA_SOURCES.md                 # 国内外航空数据源对比、成本模型与合规边界
+│   ├── ARCHITECTURE.md                 # 系统架构、坐标投影、18 层渲染管线、性能优化、状态机与安全防护解析
+│   ├── DATA_SOURCES.md                 # 6 大多模态数据源、4 个离线采集脚本、策略 B 成本模型与合规边界
+│   ├── REPLICATION_GUIDE.md            # 从 0 到 1 复刻指南、“换一座家乡机场”改造清单与 4 周教学排课大纲
+│   └── USER_GUIDE.md                   # 简明操作手册：3 分钟上手 7 大核心玩法、界面分区、8 处彩蛋与 FAQ
 ├── functions/
 │   └── api/
 │       └── metar.ts                    # Cloudflare Pages 边缘函数：ZSSS 实时 METAR 代理与 CDN 缓存
@@ -176,6 +221,7 @@ tinysha/
 ├── index.html                          # 单页应用入口 HTML
 ├── LICENSE                             # MIT 开源协议
 ├── package.json
+├── package-lock.json                   # 依赖版本锁文件（供 npm ci / CI 与 Cloudflare Pages 构建使用）
 ├── tsconfig.json
 └── vite.config.ts                      # Vite 配置、开发期 BFF 中间件与滑动窗口限流
 ```
@@ -185,7 +231,7 @@ tinysha/
 ## 推荐给学员的课后拓展练习
 
 1. **练习 1（图形学与建筑细节）**：参考 [src/render/landmarks.ts](./src/render/landmarks.ts) 中「国家会展中心（四叶草）」与虹桥商务区的分层绘制，为 T2 航站楼或虹桥站大屋顶加入随太阳高度角变化的动态投影与夜景玻璃幕墙反光。
-2. **练习 2（图论与机坪调度）**：在 [src/sim/taxiGraph.ts](./src/sim/taxiGraph.ts) 中为部分南北联络滑行道增加单向通行约束，并在高峰时段对比单/双跑道模式下 `HOLD_SHORT` 队列的平均等待时长。
+2. **练习 2（图论与机坪调度）**：在 [src/sim/taxiGraph.ts](./src/sim/taxiGraph.ts) 中为部分南北联络滑行道增加单向通行约束，并在高峰时段对比单 / 双跑道模式下 `HOLD_SHORT` 队列的平均等待时长。
 3. **练习 3（全栈 BFF 与安全加固）**：阅读 [vite.config.ts](./vite.config.ts) 中的滑动窗口限流（`429` + `Retry-After`）、`/api/readsb` SSRF 主机白名单以及 [src/ui/escapeHtml.ts](./src/ui/escapeHtml.ts) 的 XSS 防护，尝试为生产部署补充严格的 CSP（Content-Security-Policy）响应头。
 4. **练习 4（空间音频与双声道声场）**：在 [src/audio/soundscape.ts](./src/audio/soundscape.ts) 现有距离衰减的基础上，接入 `StereoPannerNode`，根据飞机或高铁相对相机中心的水平偏移（`worldX - camX`）合成真实的左右声道掠过声场。
 5. **练习 5（铁路专题延伸）**：参考本项目的架构，打造独立的「微缩上海虹桥火车站（TinyAOH）」，在 16 台 30 线的基础上实现咽喉区道岔联锁进路、轨道电路信号闭塞与交路接续可视化。
