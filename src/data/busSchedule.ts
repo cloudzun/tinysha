@@ -26,7 +26,7 @@ export type BusBoardRow = HubBusRoute & {
 };
 
 export const HONGQIAO_BUS_ROUTES: HubBusRoute[] = [
-  // EAST_HUB (虹桥东交通中心 / T2) — 10 routes
+  // EAST_HUB (虹桥东交通中心 / T2) — 9 routes（原机场一线已于 2025-11-15 正式停运，由市域机场线与2号线承接）
   {
     id: 'east-hub-4',
     routeNo: '虹桥枢纽4路',
@@ -60,23 +60,6 @@ export const HONGQIAO_BUS_ROUTES: HubBusRoute[] = [
     isNight: false,
     isAirportExpress: false,
     color: '#10B981',
-  },
-  {
-    id: 'east-airport-1',
-    routeNo: '机场一线',
-    hubId: 'EAST_HUB',
-    hubName: '虹桥东交通中心',
-    bayLabel: '东中心 3号站台',
-    origin: '虹桥东交通中心(T2)',
-    terminus: '浦东1号2号航站楼',
-    keyStops: '直达浦东国际机场 T1 / T2（经迎宾高速）',
-    fare: '¥34',
-    firstTrain: '06:00',
-    lastTrain: '23:00',
-    headwayMin: 20,
-    isNight: false,
-    isAirportExpress: true,
-    color: '#06B6D4',
   },
   {
     id: 'east-316-night',

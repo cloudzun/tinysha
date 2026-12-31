@@ -27,7 +27,7 @@ jobs:
   refresh:
     name: Refresh 12306 AOH Timetable
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -43,7 +43,7 @@ jobs:
           INPUT_DATE: ${{ inputs.date }}
           INPUT_SKIP_EMU: ${{ inputs.skip_emu }}
         run: |
-          ARGS=()
+          ARGS=("--strict")
           if [ -n "$INPUT_DATE" ]; then
             ARGS+=("--date=$INPUT_DATE")
           fi

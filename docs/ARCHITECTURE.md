@@ -13,19 +13,19 @@ flowchart LR
         UI["纯直读 HUD 与交互层<br/>hud / inspectorView / commandPalette / telemetryPanel / preferences / escapeHtml"]
         Audio["空间化声景引擎<br/>soundscape (Web Audio API)"]
         Sim["多模态仿真内核<br/>flightSim (纯净10态) / taxiGraph / transitSim (≤16公交控流)"]
-        Data["数据源与懒加载层<br/>liveSources / metar / hsrTrains / metro & 36条bus / osm-hub & async osm-roads"]
+        Data["数据源与懒加载层<br/>liveSources / metar / hsrTrains / metro & 35条bus / osm-hub & async osm-roads"]
     end
 
     subgraph EdgeBFF["同源 BFF 代理与安全网关"]
         ViteBFF["Vite 开发 BFF (vite.config.ts)<br/>滑动窗口限流 429 · SSRF 白名单"]
         VFProxy["飞常准代理 (server/variflightProxy.ts)<br/>parsePythonLiteral · locationCache 淘汰"]
         CFEdge["Cloudflare Pages Functions<br/>functions/api/metar.ts"]
-        Cache[".cache/ 本地磁盘缓存<br/>data/ 853航班 + 615高铁快照"]
+        Cache[".cache/ 本地磁盘缓存<br/>data/ 853航班 + 773高铁快照"]
     end
 
     subgraph DailyPipeline["离线定制与每日自动化数据管线"]
         GHA["GitHub Actions 每日 04:30 CST<br/>.github/workflows/refresh-hsr.yml"]
-        RefreshHsr["scripts/refresh-aoh-12306.mjs<br/>3段查询 · 跨线去重 · <300安全熔断"]
+        RefreshHsr["scripts/refresh-aoh-12306.mjs<br/>零种子双通道发现 · 跨线去重 · <300熔断"]
         MergeCsv["scripts/mergeFlightRecords.mjs<br/>个人飞行 CSV 合并与足迹标注"]
     end
 
@@ -89,7 +89,7 @@ $$
 
 ## 3. 静态 OSM 懒加载与 Canvas 2D 渲染性能优化
 
-随着虹桥站 16 股道、OSM 真实建筑、多级高架路网、36 条枢纽公交及周边地标（四叶草/商务区）不断丰富，项目从**首屏包体控制**、**每帧绘制开销**与**仿真采样复杂度**三个层面做了针对性工程优化：
+随着虹桥站 16 股道、OSM 真实建筑、多级高架路网、35 条枢纽公交及周边地标（四叶草/商务区）不断丰富，项目从**首屏包体控制**、**每帧绘制开销**与**仿真采样复杂度**三个层面做了针对性工程优化：
 
 ### 3.1 `osm-roads.json` 异步按需代码分割（[src/world/hongqiaoMap.ts](../src/world/hongqiaoMap.ts)）
 - 完整的周边高架、匝道、地面主次干道与公交走廊数据 [src/data/osm-roads.json](../src/data/osm-roads.json) 约 `211 KB`，默认情况下路网图层处于关闭状态。
@@ -105,7 +105,7 @@ $$
 
 ### 3.3 折线二分查找采样与路面公交优雅控流（[src/sim/transitSim.ts](../src/sim/transitSim.ts) & [src/data/busSchedule.ts](../src/data/busSchedule.ts)）
 - **折线 `WeakMap` 二分采样**：高铁 16 股道、地下轨交 4 条线路、6 条公交走廊与 18 条高架车流路径均由密集折线点构成。`getPolylineCache()` 为每条折线预计算累积弧长数组 `cumLens` 与总长度 `totalLen`；每帧调用 `samplePolyline(points, t)` 时，对 `cumLens` 执行 $O(\log N)$ **二分查找**定位目标距离所在区间，再线性插值输出精确位置 `(x, y)` 与切线航向 `heading`。
-- **36 条公交路面同屏控流**：[src/data/busSchedule.ts](../src/data/busSchedule.ts) 维护全部 36 条枢纽公交与长三角快巴时刻表供大屏与站点直读；在渲染层发车时，`getActiveBusScheduledTrips()` 将同屏路面班车优雅控流在 `MAX_ACTIVE_BUS_TRIPS = 16` 辆以内，并按三站最低保底配额（`EAST_HUB: 4` / `WEST_HUB: 7` / `T1_STOP: 3`）优先保留最接近当前发车时刻的班次，既保证视觉清爽，又兼顾三站均衡活跃。
+- **35 条公交路面同屏控流**：[src/data/busSchedule.ts](../src/data/busSchedule.ts) 维护全部 35 条枢纽在运公交与长三角快巴时刻表供大屏与站点直读；在渲染层发车时，`getActiveBusScheduledTrips()` 将同屏路面班车优雅控流在 `MAX_ACTIVE_BUS_TRIPS = 16` 辆以内，并按三站最低保底配额（`EAST_HUB: 4` / `WEST_HUB: 7` / `T1_STOP: 3`）优先保留最接近当前发车时刻的班次，既保证视觉清爽，又兼顾三站均衡活跃。
 
 ---
 
@@ -156,17 +156,17 @@ stateDiagram-v2
 
 ```mermaid
 flowchart LR
-    Cron["GitHub Actions Cron<br/>30 20 * * * UTC<br/>(每日北京时间 04:30)<br/>+ workflow_dispatch 手动触发"] --> S1["Stage 1 · 车次发现<br/>search.12306.cn (6并发)"]
-    S1 --> S2["Stage 2 · 停站时刻核验<br/>kyfw.12306.cn (10并发)<br/>提取 AOH 到发/角色/前后站"]
-    S2 --> S3["Stage 3 · 实配车组号补齐<br/>api.rail.re (10并发 · 限流退让)<br/>推导车型与 8/16 节编组"]
+    Cron["GitHub Actions Cron<br/>30 20 * * * UTC<br/>(每日北京时间 04:30)<br/>+ workflow_dispatch 手动触发"] --> S1["Stage 1 · 零种子双通道发现<br/>leftTicket 20走廊 + search.12306.cn 自适应 G/T/K/D/C/S"]
+    S1 --> S2["Stage 2 · 停站时刻核验<br/>kyfw.12306.cn (10并发)<br/>提取 AOH 到发/角色/完整停站表"]
+    S2 --> S3["Stage 3 · 实配车组号补齐<br/>api.rail.re (3并发 · 礼貌限流退让)<br/>推导车型与 8/16 节编组"]
     S3 --> Dedupe["跨线双车次合并去重<br/>+ 历史股道/场别继承"]
     Dedupe --> Breaker{"有效车次 >= 300 ?<br/>(MIN_VALID_TRAINS)"}
-    Breaker -->|"否（安全熔断）"| Keep["保持旧快照不动<br/>防止空数据覆盖"]
+    Breaker -->|"否（熔断 + --strict 告警）"| Keep["保持旧快照不动<br/>退出码非 0 通知排查"]
     Breaker -->|"是"| Atomic["写入 .tmp 并原子替换<br/>data/sample-aoh-trains-lite.json<br/>git diff 有变化则自动提交推送"]
 ```
 
-- **单文件零依赖执行**：整个刷新管线不依赖外部 npm 包，采用 `dns.setDefaultResultOrder('ipv4first')` 规避 IPv6 边缘超时；若 `api.rail.re` 连续限流（`EMU_RATE_LIMIT_STREAK = 10`）则自动回退历史种子车号，保证 12306 时刻表主干数据稳定产出。
-- **零人工值守**：线上静态部署（Cloudflare Pages）监听 `main` 分支，当工作流在凌晨自动推送新的 `data/sample-aoh-trains-lite.json` 后，生产站点自动同步为当日 615+ 趟最新虹桥站开行车次。
+- **单文件零依赖执行**：整个刷新管线不依赖外部 npm 包，采用 `dns.setDefaultResultOrder('ipv4first')` 规避 IPv6 边缘超时；即使全国铁路大调图全量重编车次也能通过零种子双通道自动发现当日车次；若 `api.rail.re` 连续限流（`EMU_RATE_LIMIT_STREAK = 15`）则自动回退历史种子车号，保证 12306 时刻表主干数据稳定产出。
+- **零人工值守**：线上静态部署（Cloudflare Pages）监听 `main` 分支，当工作流在凌晨自动推送新的 `data/sample-aoh-trains-lite.json` 后，生产站点自动同步为当日 770+ 趟最新虹桥站开行车次。
 
 #### 个人飞行足迹端到端数据流
 1. **离线合并**：[scripts/mergeFlightRecords.mjs](../scripts/mergeFlightRecords.mjs) 幂等解析个人 CSV，按 `direction:FLIGHT_NUMBER` 聚合写入 `myFlownCount` / `myLastFlownDate` 到 [data/sample-sha-flights.json](../data/sample-sha-flights.json)。

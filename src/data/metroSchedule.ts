@@ -67,23 +67,23 @@ interface MetroServiceSpec {
 }
 
 const METRO_SERVICES: MetroServiceSpec[] = [
-  // Line 2: 虹桥火车站 & 虹桥2号航站楼
+  // Line 2: 虹桥火车站 & 虹桥2号航站楼 (2025-11-01 西延伸至蟠祥路·国家会计学院后时刻表)
   {
     lineId: 'line2',
     station: '虹桥火车站',
     directionLabel: '往浦东1号2号航站楼',
     terminus: '浦东1号2号航站楼',
-    firstTrain: '05:30',
-    lastTrain: '22:45',
+    firstTrain: '05:31',
+    lastTrain: '22:03',
     phaseOffsetMin: 0,
   },
   {
     lineId: 'line2',
     station: '虹桥火车站',
-    directionLabel: '往国家会展中心(徐泾东)',
-    terminus: '国家会展中心',
-    firstTrain: '06:15',
-    lastTrain: '23:45',
+    directionLabel: '往蟠祥路·国家会计学院',
+    terminus: '蟠祥路·国家会计学院',
+    firstTrain: '06:07',
+    lastTrain: '24:00',
     phaseOffsetMin: 1,
   },
   {
@@ -91,28 +91,28 @@ const METRO_SERVICES: MetroServiceSpec[] = [
     station: '虹桥2号航站楼',
     directionLabel: '往浦东1号2号航站楼',
     terminus: '浦东1号2号航站楼',
-    firstTrain: '05:32',
-    lastTrain: '22:47',
+    firstTrain: '05:33',
+    lastTrain: '22:05',
     phaseOffsetMin: 2,
   },
   {
     lineId: 'line2',
     station: '虹桥2号航站楼',
-    directionLabel: '往国家会展中心(徐泾东)',
-    terminus: '国家会展中心',
-    firstTrain: '06:13',
-    lastTrain: '23:43',
+    directionLabel: '往蟠祥路·国家会计学院',
+    terminus: '蟠祥路·国家会计学院',
+    firstTrain: '06:05',
+    lastTrain: '23:58',
     phaseOffsetMin: 2,
   },
 
-  // Line 10: 虹桥火车站, 虹桥2号航站楼, 虹桥1号航站楼
+  // Line 10: 虹桥火车站, 虹桥2号航站楼, 虹桥1号航站楼 (常规首末班，不含夜间定点加班车)
   {
     lineId: 'line10',
     station: '虹桥火车站',
     directionLabel: '往基隆路 / 新江湾城',
     terminus: '基隆路',
     firstTrain: '05:55',
-    lastTrain: '22:30',
+    lastTrain: '22:00',
     phaseOffsetMin: 0,
   },
   {
@@ -130,8 +130,8 @@ const METRO_SERVICES: MetroServiceSpec[] = [
     station: '虹桥2号航站楼',
     directionLabel: '往基隆路 / 新江湾城',
     terminus: '基隆路',
-    firstTrain: '05:57',
-    lastTrain: '22:32',
+    firstTrain: '05:56',
+    lastTrain: '22:01',
     phaseOffsetMin: 2,
   },
   {
@@ -149,7 +149,7 @@ const METRO_SERVICES: MetroServiceSpec[] = [
     directionLabel: '往基隆路 / 新江湾城',
     terminus: '基隆路',
     firstTrain: '06:00',
-    lastTrain: '22:35',
+    lastTrain: '22:05',
     phaseOffsetMin: 3,
   },
   {
@@ -177,19 +177,19 @@ const METRO_SERVICES: MetroServiceSpec[] = [
     station: '虹桥火车站',
     directionLabel: '往虹桥火车站(折返清客)',
     terminus: '虹桥火车站',
-    firstTrain: '06:00',
-    lastTrain: '23:00',
+    firstTrain: '06:15',
+    lastTrain: '23:15',
     phaseOffsetMin: 3,
     isTerminatingStop: true,
   },
 
-  // Suburban Airport Link (市域机场线): 虹桥2号航站楼
+  // Suburban Airport Link (市域机场线): 虹桥2号航站楼 (2026-04-01 新版运行图，全天多运营30分钟)
   {
     lineId: 'airport-link',
     station: '虹桥2号航站楼',
     directionLabel: '往浦东1号2号航站楼',
     terminus: '浦东1号2号航站楼',
-    firstTrain: '06:00',
+    firstTrain: '05:45',
     lastTrain: '22:00',
     phaseOffsetMin: 0,
   },
@@ -198,8 +198,8 @@ const METRO_SERVICES: MetroServiceSpec[] = [
     station: '虹桥2号航站楼',
     directionLabel: '往虹桥2号航站楼(终到站)',
     terminus: '虹桥2号航站楼',
-    firstTrain: '06:00',
-    lastTrain: '22:00',
+    firstTrain: '06:40',
+    lastTrain: '22:55',
     phaseOffsetMin: 7,
     isTerminatingStop: true,
   },
@@ -371,7 +371,7 @@ const LINE_TERMINUS_META: {
   stopFractions: number[];
 }[] = [
   { lineId: 'line2', direction: 1, station: '虹桥火车站', terminusHint: '浦东', stopFractions: [0.22, 0.42] },
-  { lineId: 'line2', direction: -1, station: '虹桥2号航站楼', terminusHint: '国家会展', stopFractions: [0.58, 0.78] },
+  { lineId: 'line2', direction: -1, station: '虹桥2号航站楼', terminusHint: '蟠祥路', stopFractions: [0.58, 0.78] },
   { lineId: 'line10', direction: 1, station: '虹桥火车站', terminusHint: '基隆路', stopFractions: [0.22, 0.42, 0.74] },
   { lineId: 'line10', direction: -1, station: '虹桥2号航站楼', terminusHint: '虹桥火车站', stopFractions: [0.26, 0.58, 0.78] },
   { lineId: 'line17', direction: 1, station: '虹桥火车站', terminusHint: '虹桥火车站', stopFractions: [0.92] },

@@ -479,7 +479,7 @@ function buildSearchItems(): SearchItem[] {
     });
   }
 
-  // 2. HSR Trains (615 catalog)
+  // 2. HSR Trains (12306 daily catalog)
   for (const rec of transitSim.getHsrScheduleRecords()) {
     items.push({
       id: `hsr-${rec.trainCode}`,

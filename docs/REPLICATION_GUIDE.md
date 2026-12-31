@@ -14,9 +14,9 @@ TinySHA 的灵感源自 Hacker News 上爆火的微缩实时机场项目 [Tiny S
 
 1. **免费社区 ADS-B 地面与低空覆盖几乎为零**：Tiny SFO 依赖北美高度密集的民间 ADS-B 接收网络（如 OpenSky、`adsb.fi`、`adsb.lol`），能直接拿到滑行道与停机位的实时坐标。但在中国大陆，实测虹桥（`ZSSS` / `SHA`）周边免费社区 ADS-B 可见架次常年趋近于 **0**，且涉及严格的无线电合规红线（详见 [DATA_SOURCES.md](./DATA_SOURCES.md)）。
 2. **没有公开的 LiveATC 塔台语音流**：我国法律法规严禁采集、录制并在互联网公开发布航空指挥无线电通话，因此不能照搬北美项目的 LiveATC 语音转写。TinySHA 转而采用**虚拟调度文字日志（Dispatch Log） + 纯 Web Audio API 程序化声景**来还原机场氛围。
-3. **中国枢纽独一无二的“四网融合”超级场景**：美国机场大多以公路接驳为主，而上海虹桥是世界罕见的**综合交通超级枢纽**——东侧是双平行跑道与 T1/T2/FBO 航站区，西侧无缝衔接亚洲最繁忙的高铁站 **上海虹桥站（高速场 + 综合场 16 股道、当日开行 615 趟去重跨线列车）**，地下穿越 **地铁 2 / 10 / 17 号线与 160 km/h 市域机场线**，外围则是多级高架路网、**36 条枢纽公交与长三角快巴**、71 路中运量 BRT 与国家会展中心「四叶草」。
+3. **中国枢纽独一无二的“四网融合”超级场景**：美国机场大多以公路接驳为主，而上海虹桥是世界罕见的**综合交通超级枢纽**——东侧是双平行跑道与 T1/T2/FBO 航站区，西侧无缝衔接亚洲最繁忙的高铁站 **上海虹桥站（高速场 + 综合场 16 股道、当日开行 773 趟去重跨线列车）**，地下穿越 **地铁 2 / 10 / 17 号线与 160 km/h 市域机场线**，外围则是多级高架路网、**35 条枢纽在运公交与长三角快巴**、71 路中运量 BRT 与国家会展中心「四叶草」。
 
-因此，TinySHA 聚焦**纯粹直读观察**体验，探索出一条**“真实地理几何（OSM） + 实时公开气象（METAR） + 脱敏班表/每日自动刷新数据驱动的离散事件多模态仿真”**的中国本土化技术路线：零 API Key 即可免费运行 **853 班单日虹桥全景航班（含 173 班个人飞行足迹）** + **615 趟 12306 每日刷新高铁时刻表** + **36 条枢纽公交** + **实时 `ZSSS` METAR 风向跑道流向**。
+因此，TinySHA 聚焦**纯粹直读观察**体验，探索出一条**“真实地理几何（OSM） + 实时公开气象（METAR） + 脱敏班表/每日自动刷新数据驱动的离散事件多模态仿真”**的中国本土化技术路线：零 API Key 即可免费运行 **853 班单日虹桥全景航班（含 173 班个人飞行足迹）** + **773 趟 12306 每日刷新高铁时刻表** + **35 条枢纽公交** + **实时 `ZSSS` METAR 风向跑道流向**。
 
 ### 1.2 为什么选择原生 HTML5 Canvas 2D + TypeScript + Vite？
 
@@ -33,7 +33,7 @@ TinySHA 的灵感源自 Hacker News 上爆火的微缩实时机场项目 [Tiny S
 | **图论与数据结构** | 线段求交建图、BFS 最大连通分量、带前驱状态的堆优化 Dijkstra、转弯角点积惩罚、`WeakMap` + 二分查找 | [taxiGraph.ts](../src/sim/taxiGraph.ts)、[transitSim.ts](../src/sim/transitSim.ts) |
 | **离散事件仿真** | 纯净 10 态有限状态机（FSM）、向量点积避让、死锁检测与限时穿透退让、跑道临界区互斥与气象间隔 | [flightSim.ts](../src/sim/flightSim.ts)、[provider.ts](../src/data/provider.ts) |
 | **数字音频合成** | Web Audio API 节点图、粉红噪声/带通滤波、包络调制（ADSR）、IGBT 变频扫频、空间距离衰减 | [soundscape.ts](../src/audio/soundscape.ts) |
-| **数据工程与自动化** | 12306 三段查询与熔断保护、原子写盘、幂等 CSV 合并与 FNV-1a 确定性分配、GitHub Actions 定时刷新 | [refresh-aoh-12306.mjs](../scripts/refresh-aoh-12306.mjs)、[mergeFlightRecords.mjs](../scripts/mergeFlightRecords.mjs)、[refresh-hsr.yml](../.github/workflows/refresh-hsr.yml) |
+| **数据工程与自动化** | 12306 零种子双通道发现与熔断保护、原子写盘、幂等 CSV 合并与 FNV-1a 确定性分配、GitHub Actions 定时刷新 | [refresh-aoh-12306.mjs](../scripts/refresh-aoh-12306.mjs)、[mergeFlightRecords.mjs](../scripts/mergeFlightRecords.mjs)、[refresh-hsr.yml](../.github/workflows/refresh-hsr.yml) |
 | **全栈安全与工程化** | 环境变量隔离、SSRF 内网白名单、无 `eval` 递归下降解析器、IP 滑动窗口限流、`escapeHtml` 防 XSS、Vitest 与 CI | [vite.config.ts](../vite.config.ts)、[variflightProxy.ts](../server/variflightProxy.ts)、[escapeHtml.ts](../src/ui/escapeHtml.ts)、[ci.yml](../.github/workflows/ci.yml) |
 
 ---
@@ -46,7 +46,7 @@ TinySHA 的灵感源自 Hacker News 上爆火的微缩实时机场项目 [Tiny S
 flowchart LR
     S1["Stage 1<br/>地理投影与 OSM 底座"] --> S2["Stage 2<br/>滑行道建图与 Dijkstra"]
     S2 --> S3["Stage 3<br/>纯净 10 态飞机与防碰撞"]
-    S3 --> S4["Stage 4<br/>高铁/地铁/36条公交与数据管线"]
+    S3 --> S4["Stage 4<br/>高铁/地铁/35条公交与数据管线"]
     S4 --> S5["Stage 5<br/>18 层渲染优化与声景"]
     S5 --> S6["Stage 6<br/>BFF 安全、单测与部署"]
 ```
@@ -153,9 +153,9 @@ stateDiagram-v2
 
 #### 4.1 四网共享同一套仿真时钟
 在 [src/main.ts](../src/main.ts) 中，主循环统一推进 `simClockMs`，同步驱动航空、高铁、地铁与公交：
-- **高铁（16 股道 · 615 趟当日车次）**：`HongqiaoTransitSimulator` 读取 12306 每日刷新的 [data/sample-aoh-trains-lite.json](../data/sample-aoh-trains-lite.json)，通过 `mapTrackToIndex()` 映射高速场与综合场 16 条股道，并由 `resolveHsrLivery()` 区分智能复兴号、常规复兴号与和谐号涂装。
+- **高铁（16 股道 · 773 趟当日车次）**：`HongqiaoTransitSimulator` 读取 12306 每日刷新的 [data/sample-aoh-trains-lite.json](../data/sample-aoh-trains-lite.json)，通过 `mapTrackToIndex()` 映射高速场与综合场 16 条股道，并由 `resolveHsrLivery()` 区分智能复兴号、常规复兴号与和谐号涂装。
 - **地铁与市域机场线**：[src/data/metroSchedule.ts](../src/data/metroSchedule.ts) 按真实首末班与高峰/平峰间隔推演 2/10/17 号线（6/8 节 A 型车）与 160 km/h 市域机场线（4 节市域 C 型动车组）。
-- **36 条枢纽公交与优雅控流**：[src/data/busSchedule.ts](../src/data/busSchedule.ts) 维护东交通中心 10 条、西交通中心（含虹桥客运西站长三角快巴）20 条、T1 公交站 6 条共 **36 条**真实线路；`getActiveBusScheduledTrips()` 将路面同屏班车控流在 `MAX_ACTIVE_BUS_TRIPS = 16` 辆（并按 `4 / 7 / 3` 保障三站保底活跃），大屏与站点时刻表则完整直读全部 36 条。
+- **35 条枢纽公交与优雅控流**：[src/data/busSchedule.ts](../src/data/busSchedule.ts) 维护东交通中心 9 条、西交通中心（含虹桥客运西站长三角快巴）20 条、T1 公交站 6 条共 **35 条**在运真实线路；`getActiveBusScheduledTrips()` 将路面同屏班车控流在 `MAX_ACTIVE_BUS_TRIPS = 16` 辆（并按 `4 / 7 / 3` 保障三站保底活跃），大屏与站点时刻表则完整直读全部 35 条。
 - **机坪勤务车动画**：`GroundServiceVehicle`（摆渡车、加油车、行李牵引车）监听停靠中的 `PARKED` 航班，在画布机坪上自动执行 `PATROL → APPROACH → SERVICING → RETURN` 动画。
 
 #### 4.2 `WeakMap` 累积弧长二分采样优化
@@ -253,13 +253,13 @@ node scripts/mergeFlightRecords.mjs /path/to/my-flights.csv
    node scripts/refresh-aoh-12306.mjs --skip-emu
 
    # 指定日期全量刷新并开启严格校验（若 <300 趟则以非 0 退出码告警）
-   node scripts/refresh-aoh-12306.mjs --date=2026-12-13 --strict
+   node scripts/refresh-aoh-12306.mjs --date=2026-12-31 --strict
    ```
 2. **复用至其他高铁站**：
-   - 修改 [scripts/refresh-aoh-12306.mjs](../scripts/refresh-aoh-12306.mjs) 顶部的 `STATION_NAME`（如 `'北京南'`）与 `STATION_CODE`（如 `'VNP'`），并按目标车站规模微调安全熔断阈值 `MIN_VALID_TRAINS`（例如中型站可调为 `80`）及 `inferFallbackYardAndTrack()` 中的南北方向城市关键字与股道区间。
+   - 修改 [scripts/refresh-aoh-12306.mjs](../scripts/refresh-aoh-12306.mjs) 顶部的 `STATION_NAME`（如 `'北京南'`）、`STATION_CODE`（如 `'VNP'`）与 `AOH_CORRIDOR_SPOKES`（目标车站辐射的周边骨干方向站码），并按目标车站规模微调安全熔断阈值 `MIN_VALID_TRAINS`（例如中型站可调为 `80`）及 `inferFallbackYardAndTrack()` 中的南北方向城市关键字与股道区间。
 3. **开启 GitHub Actions 无人值守每日刷新**：
    - Fork 或推送仓库至 GitHub 后，确保仓库 **Settings → Actions → General → Workflow permissions** 具备 `Read and write permissions`（工作流文件 [.github/workflows/refresh-hsr.yml](../.github/workflows/refresh-hsr.yml) 已声明 `permissions: { contents: write }`）。
-   - 工作流将在每天 **北京时间 04:30**（`cron: '30 20 * * *'` UTC）自动拉取最新当日车次并在检测到差异时自动 commit & push；也可随时在 GitHub 仓库的 **Actions → Daily Refresh AOH HSR Timetable → Run workflow** 中手动指定日期触发。
+   - 工作流将在每天 **北京时间 04:30**（`cron: '30 20 * * *'` UTC）以 `--strict` 模式自动拉取最新当日车次并在检测到差异时自动 commit & push；也可随时在 GitHub 仓库的 **Actions → Daily Refresh AOH HSR Timetable → Run workflow** 中手动指定日期触发。
 
 ---
 
@@ -357,7 +357,7 @@ const METERS_PER_DEG_LON = Math.round(111320 * Math.cos((ARP_LAT * Math.PI) / 18
 | :---: | :--- | :--- | :--- | :--- |
 | **第 1 周**<br/>*(课时 1–2)* | **地理投影、OSM 矢量采集与 Canvas 2D 相机** | [hongqiaoMap.ts](../src/world/hongqiaoMap.ts)<br/>[fetch-osm-hub.mjs](../scripts/fetch-osm-hub.mjs)<br/>[renderer.ts](../src/render/renderer.ts) | 1. 手写 `latLonToWorld` / `worldToLatLon` 及单测；<br/>2. 实现支持鼠标滚轮定点缩放、拖拽平移与指数阻尼的 Canvas 相机；<br/>3. 渲染 OSM 跑道与建筑，画出朝向 `0°/90°/180°/270°` 的测试飞机（攻克 `scale(1, -1)` 翻转陷阱）。 | - 往返坐标误差 `< 1e-6°`；<br/>- 缩放平移帧率稳定 60fps；<br/>- 4 个罗盘朝向精灵无镜像、无反旋，屏幕文字清晰不倒置。 |
 | **第 2 周**<br/>*(课时 3–4)* | **滑行道图论建模、Dijkstra 寻路与纯净 10 态仿真** | [taxiGraph.ts](../src/sim/taxiGraph.ts)<br/>[flightSim.ts](../src/sim/flightSim.ts)<br/>[provider.ts](../src/data/provider.ts)<br/>[metar.ts](../src/data/metar.ts) | 1. 复现 `buildOsmGraph` 与带 `turnPenalty` / 跑道避让惩罚的 `findTaxiPath`；<br/>2. 实现纯净 10 态 `FlightPhase` 闭环、`forwardDot` 前向避让与 `deadlockBypassSec` 防死锁；<br/>3. 接入实时 `ZSSS` METAR 报文解析与风向自动跑道切换、气象间隔联动。 | - 任意机位到起飞点可寻得连通路径且不沿跑道纵向滑行；<br/>- 连续高速仿真 10 分钟无滑行死锁、无双机同占跑道；<br/>- 通过 `flightSim.test.ts`、`mapAndGraph.test.ts` 与 `metar.test.ts`。 |
-| **第 3 周**<br/>*(课时 5–6)* | **多模态时空耦合、60fps 渲染优化与空间声景** | [transitSim.ts](../src/sim/transitSim.ts)<br/>[busSchedule.ts](../src/data/busSchedule.ts)<br/>[staticGeometry.ts](../src/render/staticGeometry.ts)<br/>[soundscape.ts](../src/audio/soundscape.ts) | 1. 用 `WeakMap` + 二分查找实现 `samplePolyline`，驱动 615 趟高铁、地铁与 36 条公交（含 `≤16` 辆路面优雅控流）共享时钟；<br/>2. 引入 `Path2D` 建筑缓存、AABB 视口裁剪与 `osm-roads.json` 动态 `import()` 懒加载，对比性能剖析前后耗时；<br/>3. 编写纯 Web Audio 合成器实现雨声与起飞/接地/高铁空间音效。 | - 开启路网前首屏主 bundle 减小 >150 kB；<br/>- 放大局部机位时视口外静态几何全部跳过；<br/>- 切屏后台自动静音挂起 `AudioContext`。 |
+| **第 3 周**<br/>*(课时 5–6)* | **多模态时空耦合、60fps 渲染优化与空间声景** | [transitSim.ts](../src/sim/transitSim.ts)<br/>[busSchedule.ts](../src/data/busSchedule.ts)<br/>[staticGeometry.ts](../src/render/staticGeometry.ts)<br/>[soundscape.ts](../src/audio/soundscape.ts) | 1. 用 `WeakMap` + 二分查找实现 `samplePolyline`，驱动 773 趟高铁、地铁与 35 条公交（含 `≤16` 辆路面优雅控流）共享时钟；<br/>2. 引入 `Path2D` 建筑缓存、AABB 视口裁剪与 `osm-roads.json` 动态 `import()` 懒加载，对比性能剖析前后耗时；<br/>3. 编写纯 Web Audio 合成器实现雨声与起飞/接地/高铁空间音效。 | - 开启路网前首屏主 bundle 减小 >150 kB；<br/>- 放大局部机位时视口外静态几何全部跳过；<br/>- 切屏后台自动静音挂起 `AudioContext`。 |
 | **第 4 周**<br/>*(课时 7–8)* | **数据自动化管线、全栈 BFF 安全与“换一座机场”结课实战** | [mergeFlightRecords.mjs](../scripts/mergeFlightRecords.mjs)<br/>[refresh-aoh-12306.mjs](../scripts/refresh-aoh-12306.mjs)<br/>[vite.config.ts](../vite.config.ts)<br/>[variflightProxy.ts](../server/variflightProxy.ts)<br/>[escapeHtml.ts](../src/ui/escapeHtml.ts)<br/>[ci.yml](../.github/workflows/ci.yml) | 1. 为本地 BFF 补齐 IP 限流（429）、SSRF 白名单与 `parsePythonLiteral` 递归下降解析；<br/>2. 导入个人飞行记录 CSV 并验证 FIDS「✦ 我飞过」足迹与 12306 定时刷新脚本安全熔断；<br/>3. 分组自选一座家乡机场（如 `PEK`/`CAN`/`TFU`/`PVG`），按第四章 6 步指南完成复刻、跑通 CI 并部署至 Cloudflare Pages 路演。 | - 故意注入 `<script>` 航班名与 `169.254.169.254` SSRF 地址均被拦截；<br/>- `npx tsc --noEmit && npm test && npm run build` 全绿；<br/>- 线上 `*.pages.dev` 可访问且实时拉取目标机场 METAR。 |
 
 ### 结课答辩推荐评分权重

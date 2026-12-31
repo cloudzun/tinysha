@@ -7,6 +7,7 @@ import {
   HONGQIAO_BUS_ROUTES,
   type BusHubId,
 } from '../src/data/busSchedule';
+import { getMetroStationBoard } from '../src/data/metroSchedule';
 import {
   matchesTrainCode,
   resolveHsrLivery,
@@ -61,9 +62,33 @@ describe('HSR train code utilities & livery resolution', () => {
   });
 });
 
+describe('Shanghai Metro & Suburban Airport Link 2026 schedules', () => {
+  it('reflects Line 2 west extension (蟠祥路·国家会计学院) and Airport Link 05:45/22:55 schedule', () => {
+    const board = getMetroStationBoard(new Date('2026-12-31T01:00:00.000Z')); // 09:00 Shanghai
+    const line2West = board.find(
+      (r) => r.lineId === 'line2' && r.station === '虹桥火车站' && r.terminus.includes('蟠祥路'),
+    );
+    expect(line2West).toBeDefined();
+    expect(line2West?.firstTrain).toBe('06:07');
+
+    const airportLinkOut = board.find(
+      (r) => r.lineId === 'airport-link' && r.terminus === '浦东1号2号航站楼',
+    );
+    expect(airportLinkOut?.firstTrain).toBe('05:45');
+    expect(airportLinkOut?.lastTrain).toBe('22:00');
+
+    const airportLinkIn = board.find(
+      (r) => r.lineId === 'airport-link' && r.terminus === '虹桥2号航站楼',
+    );
+    expect(airportLinkIn?.firstTrain).toBe('06:40');
+    expect(airportLinkIn?.lastTrain).toBe('22:55');
+  });
+});
+
 describe('Hongqiao bus hub expansion & road density cap', () => {
-  it('covers at least 36 unique bus routes across EAST_HUB, WEST_HUB, and T1_STOP', () => {
-    expect(HONGQIAO_BUS_ROUTES.length).toBeGreaterThanOrEqual(36);
+  it('covers 35 active unique bus routes across EAST_HUB, WEST_HUB, and T1_STOP (without discontinued 机场一线)', () => {
+    expect(HONGQIAO_BUS_ROUTES.length).toBeGreaterThanOrEqual(35);
+    expect(HONGQIAO_BUS_ROUTES.some((r) => r.routeNo === '机场一线')).toBe(false);
 
     const ids = HONGQIAO_BUS_ROUTES.map((r) => r.id);
     expect(new Set(ids).size).toBe(HONGQIAO_BUS_ROUTES.length);

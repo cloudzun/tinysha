@@ -2,7 +2,7 @@
 
 制作微缩综合交通枢纽（如 Tiny SFO / TinySHA）最大的工程门槛往往不是前端渲染，而是**多模态真数据怎么来、如何低成本稳定复用、如何实现每日自动化刷新与个人数据融合，以及如何严守法规与开源许可边界**。
 
-本文档完整记录 TinySHA（上海虹桥国际机场 `ZSSS/SHA` + 上海虹桥火车站 `AOH` + 轨交/市域铁 + 36 条枢纽公交与长三角快巴 + 周边立体路网）全部 **6 大模态** 的数据来源、字段结构、省额度降级策略、[`scripts/`](../scripts/) 全部 **6 个采集/清洗/合并/刷新脚本** 与 GitHub Actions 定时工作流，以及合规红线。架构层与渲染层解析可配合阅读 [ARCHITECTURE.md](./ARCHITECTURE.md)。
+本文档完整记录 TinySHA（上海虹桥国际机场 `ZSSS/SHA` + 上海虹桥火车站 `AOH` + 轨交/市域铁 + 35 条枢纽在运公交与长三角快巴 + 周边立体路网）全部 **6 大模态** 的数据来源、字段结构、省额度降级策略、[`scripts/`](../scripts/) 全部 **6 个采集/清洗/合并/刷新脚本** 与 GitHub Actions 定时工作流，以及合规红线。架构层与渲染层解析可配合阅读 [ARCHITECTURE.md](./ARCHITECTURE.md)。
 
 ---
 
@@ -14,9 +14,9 @@ TinySHA 将民航、气象、高铁、轨道交通、枢纽公交与真实 OpenS
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **1. 航空气象** | `/api/metar`<br/>[vite.config.ts](../vite.config.ts)（开发）<br/>[functions/api/metar.ts](../functions/api/metar.ts)（生产）<br/>[src/data/metar.ts](../src/data/metar.ts) | 实时 `ZSSS` METAR 报文（含风向/风速/温露/能见度/修正海压/云况 + 1 份 CAVOK 兜底报文） | 美国国家气象局公开接口 `aviationweather.gov`（`/api/data/metar?ids=ZSSS&format=json`） | 纯实时拉取与风向自动判定跑道流向；开发 BFF 5 分钟内存缓存（30 次/分限流），Cloudflare Pages 边缘缓存 `s-maxage=300`；超时 5 秒自动降级至内置兜底报文 | **¥0**（免费免 Key） | 美国联邦政府公开气象数据（Public Domain） |
 | **2. 航空班表与实况** | [data/sample-sha-flights.json](../data/sample-sha-flights.json)<br/>[server/variflightProxy.ts](../server/variflightProxy.ts)<br/>[src/data/liveSources.ts](../src/data/liveSources.ts)<br/>[src/data/variflight.ts](../src/data/variflight.ts)<br/>[src/data/provider.ts](../src/data/provider.ts)<br/>[src/data/schedule.ts](../src/data/schedule.ts) | • 全景快照：**853 班**（760.4 KB，出港 429 / 进港 424；T1 169 / T2 684；覆盖 **42 个通航机场**含新增 **大理 `DLU`**、**柳州 `LZH`**；**44 班 C919**；融合 `flight-records.csv` 的 252 条 / 去重 **173 个**个人飞行足迹航班）<br/>• 离线兜底：**38 班**（`HONGQIAO_SCHEDULE`，含彩绘机与 FBO 公务机）<br/>• ADS-B 示例：**6 架**（`SAMPLE_READSB_SNAPSHOT`） | • 飞友 AI 开放平台 VariFlight MCP（历史快照 + 手动同步 + 单机 GPS）<br/>• 个人飞行记录 CSV 合并（[mergeFlightRecords.mjs](../scripts/mergeFlightRecords.mjs)）<br/>• Flightradar24 API（可选）<br/>• 本地 RTL-SDR `readsb`/`dump1090`（可选） | **策略 B 三级降级**：`.cache/` 个人缓存 → `data/sample-sha-flights.json` 永久复用 → 内置 38 班兜底；手动同步需二次确认；单机 GPS 30 秒内存缓存（上限 200 条） | 默认 **¥0**；手动同步核心 14 航段约 **¥7/次**；FR24 需自备付费 Token | 静态教学样本仅限教学与离线学习，**禁止商用再分发**；实时接口遵循各自平台条款 |
-| **3. 虹桥站高铁时刻表** | [data/sample-aoh-trains-lite.json](../data/sample-aoh-trains-lite.json)<br/>[src/data/hsrTrains.ts](../src/data/hsrTrains.ts)<br/>[.github/workflows/refresh-hsr.yml](../.github/workflows/refresh-hsr.yml) | • 当日开行样本：**615 趟**去重跨线车次（177.0 KB，最新刷新日期 `2026-12-13`）：始发 252 / 终到 251 / 经停 112；高速场 350 / 综合场 265；8 编组 421 / 16 编组 194；跨线双车次 272 趟；实配 `emuNos` 真实复兴号/和谐号车号 **327 趟**<br/>• 内置兜底：**12 趟**（`FALLBACK_AOH_TRAINS`） | 12306 公开车次查询接口（`search.12306.cn` + `kyfw.12306.cn`） + `api.rail.re` 动车组实配车组号 | 由 [refresh-aoh-12306.mjs](../scripts/refresh-aoh-12306.mjs) 与 GitHub Actions 每天北京时间 `04:30` 自动刷新并提交推送（带 `< 300` 趟安全熔断）；前端运行期懒加载 | **¥0** | 公开时刻表衍生静态快照，仅限教学与非商业展示 |
-| **4. 轨道交通与市域机场线** | [src/data/metroSchedule.ts](../src/data/metroSchedule.ts)<br/>[src/sim/transitSim.ts](../src/sim/transitSim.ts)<br/>[src/world/hongqiaoMap.ts](../src/world/hongqiaoMap.ts) | **4 条线路**（地铁 2 / 10 / 17 号线 + 市域机场线），**3 座枢纽站**（虹桥火车站 / 虹桥 2 号航站楼 / 虹桥 1 号航站楼），**14 个方向站台服务条目**（`METRO_SERVICES`） | 上海申通地铁 & 上海申铁公开首末班时刻表、高峰/平峰行车间隔与车辆编组规格 | 随代码内置；运行时按当前上海时间（UTC+8）动态推算首末班状态、下一班倒计时与在线运行列车位置 | **¥0** | 公开公共交通运营信息；代码遵循 [LICENSE](../LICENSE)（MIT） |
-| **5. 枢纽公交与长三角快巴** | [src/data/busSchedule.ts](../src/data/busSchedule.ts)<br/>[src/sim/transitSim.ts](../src/sim/transitSim.ts) | **36 条真实线路**（`HONGQIAO_BUS_ROUTES`）：东交通中心 `EAST_HUB` **10 条**、西交通中心 `WEST_HUB` **20 条**（含虹桥客运西站长三角快巴）、T1 公交站 `T1_STOP` **6 条** | 虹桥枢纽东/西交通中心、虹桥客运西站及 T1 公交站公开线路、站台车道、票价与首末班表 | 随代码内置；运行时按上海时间自动切换日间线与跨零点夜宵线；路面同屏优雅控流 `≤ 16` 辆（`MAX_ACTIVE_BUS_TRIPS = 16`），大屏与站点时刻表展示全部 36 条 | **¥0** | 公开公共交通运营信息；代码遵循 [LICENSE](../LICENSE)（MIT） |
+| **3. 虹桥站高铁时刻表** | [data/sample-aoh-trains-lite.json](../data/sample-aoh-trains-lite.json)<br/>[src/data/hsrTrains.ts](../src/data/hsrTrains.ts)<br/>[.github/workflows/refresh-hsr.yml](../.github/workflows/refresh-hsr.yml) | • 当日开行样本：**773 趟**去重跨线车次（513.7 KB，最新刷新日期 `2026-12-31`，已适配 2026-12-28 调图与 `G/T/K/C` 新编排：`G` 325 / `T` 334 / `K` 107 / `C` 7）：始发 293 / 终到 291 / 经停 189；高速场 377 / 综合场 396；8 编组 600 / 16 编组 173；跨线双车次 370 趟；实配 `emuNos` 真实复兴号/和谐号车号 **360 趟**<br/>• 内置兜底：**12 趟**（`FALLBACK_AOH_TRAINS`） | 12306 公开接口（`kyfw.12306.cn` 动态 `leftTicket` 20 通道走廊 + `search.12306.cn` 自适应 `G/T/K/D/C/S` 前缀全量发现 + `queryTrainInfo` 停站核验）+ `api.rail.re` 动车组实配车组号 | 由 [refresh-aoh-12306.mjs](../scripts/refresh-aoh-12306.mjs) 与 GitHub Actions 每天北京时间 `04:30` 零种子自动刷新并提交推送（带 `< 300` 趟安全熔断与 `--strict` 告警）；前端运行期懒加载 | **¥0** | 公开时刻表衍生静态快照，仅限教学与非商业展示 |
+| **4. 轨道交通与市域机场线** | [src/data/metroSchedule.ts](../src/data/metroSchedule.ts)<br/>[src/sim/transitSim.ts](../src/sim/transitSim.ts)<br/>[src/world/hongqiaoMap.ts](../src/world/hongqiaoMap.ts) | **4 条线路**（地铁 2 / 10 / 17 号线 + 市域机场线），**3 座枢纽站**（虹桥火车站 / 虹桥 2 号航站楼 / 虹桥 1 号航站楼），**14 个方向站台服务条目**（`METRO_SERVICES`） | 上海申通地铁 & 上海申铁公开首末班时刻表（含 2 号线西延伸蟠祥路·国家会计学院、市域机场线 2026-04-01 新版运行图）、高峰/平峰行车间隔与车辆编组规格 | 随代码内置；运行时按当前上海时间（UTC+8）动态推算首末班状态、下一班倒计时与在线运行列车位置 | **¥0** | 公开公共交通运营信息；代码遵循 [LICENSE](../LICENSE)（MIT） |
+| **5. 枢纽公交与长三角快巴** | [src/data/busSchedule.ts](../src/data/busSchedule.ts)<br/>[src/sim/transitSim.ts](../src/sim/transitSim.ts) | **35 条在运真实线路**（`HONGQIAO_BUS_ROUTES`）：东交通中心 `EAST_HUB` **9 条**（原机场一线已于 2025-11-15 停运）、西交通中心 `WEST_HUB` **20 条**（含虹桥客运西站长三角快巴）、T1 公交站 `T1_STOP` **6 条** | 虹桥枢纽东/西交通中心、虹桥客运西站及 T1 公交站公开线路、站台车道、票价与首末班表 | 随代码内置；运行时按上海时间自动切换日间线与跨零点夜宵线；路面同屏优雅控流 `≤ 16` 辆（`MAX_ACTIVE_BUS_TRIPS = 16`），大屏与站点时刻表展示全部 35 条 | **¥0** | 公开公共交通运营信息；代码遵循 [LICENSE](../LICENSE)（MIT） |
 | **6. 真实地理矢量底图** | • 核心枢纽：[src/data/osm-hub-geometry.json](../src/data/osm-hub-geometry.json)<br/>• 周边路网：[src/data/osm-roads.json](../src/data/osm-roads.json)<br/>• 投影加载：[src/world/hongqiaoMap.ts](../src/world/hongqiaoMap.ts) | • 枢纽底图（100.5 KB）：**31 栋建筑**、**4 块机坪**、**301 条滑行道**、**2 条跑道**、**260 条铁路线**、**70 个真实停机位与引导线**、**6 处枢纽站点 POI**<br/>• 立体路网（210.9 KB）：**1,318 条多级道路**（含 424 条高架/立交）、**6 条公交走廊**、**18 条连续车流路径**、**18 处路名标注**、**6 处信号灯路口** | OpenStreetMap（通过 Overpass API 多镜像 + OSM API 0.6 `/map` 备用） | 离线脚本 [fetch-osm-hub.mjs](../scripts/fetch-osm-hub.mjs) 与 [fetch-osm-roads.mjs](../scripts/fetch-osm-roads.mjs) 一次抓取、裁剪抽稀后入库；`osm-roads.json` 前端懒加载以降低首屏体积 | **¥0** | **ODbL 1.0**（须保留 `© OpenStreetMap contributors` 署名） |
 
 ### 1.1 各非航模态核心参数明细
@@ -27,22 +27,22 @@ TinySHA 将民航、气象、高铁、轨道交通、枢纽公交与真实 OpenS
 
 #### 轨道交通与市域机场线运营参数（[src/data/metroSchedule.ts](../src/data/metroSchedule.ts) & [src/sim/transitSim.ts](../src/sim/transitSim.ts)）
 
-| 线路 ID | 线路名称 | 覆盖枢纽站 | 车辆编组（`transitSim.ts`） | 典型首末班（出发方向） | 发车间隔（早/晚高峰 · 平峰 · 夜间） |
+| 线路 ID | 线路名称 | 覆盖枢纽站 | 车辆编组（`transitSim.ts`） | 典型首末班（常规运行图） | 发车间隔（早/晚高峰 · 平峰 · 夜间） |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `line2` | 轨道交通 2 号线 | 虹桥火车站、虹桥 2 号航站楼 | 8 节 A 型地铁 | `05:30–22:45`（往浦东）/ `06:15–23:45`（往国家会展中心） | 3 分 · 5 分 · 8 分 |
-| `line10` | 轨道交通 10 号线 | 虹桥火车站、虹桥 2 号航站楼、虹桥 1 号航站楼 | 6 节 A 型全自动无人驾驶 | `05:55–22:30`（往基隆路）/ `06:15–23:25`（往虹桥火车站） | 3 分 · 5 分 · 8 分 |
-| `line17` | 轨道交通 17 号线 | 虹桥火车站 | 6 节 A 型地铁 | `06:00–23:00`（往东方绿舟/西岑） | 4 分 · 7 分 · 7 分 |
-| `airport-link` | 市域机场线 | 虹桥 2 号航站楼 | 4 节市域 C 型动车组（160 km/h） | `06:00–22:00`（往浦东 1 号 2 号航站楼） | 全日固定 15 分 |
+| `line2` | 轨道交通 2 号线 | 虹桥火车站、虹桥 2 号航站楼 | 8 节 A 型地铁 | `05:31–22:03`（往浦东）/ `06:07–24:00`（往蟠祥路·国家会计学院） | 3 分 · 5 分 · 8 分 |
+| `line10` | 轨道交通 10 号线 | 虹桥火车站、虹桥 2 号航站楼、虹桥 1 号航站楼 | 6 节 A 型全自动无人驾驶 | `05:55–22:00`（往基隆路）/ `06:15–23:25`（往虹桥火车站） | 3 分 · 5 分 · 8 分 |
+| `line17` | 轨道交通 17 号线 | 虹桥火车站 | 6 节 A 型地铁 | `06:00–23:00`（往东方绿舟/西岑）/ `06:15–23:15`（终到清客） | 4 分 · 7 分 · 7 分 |
+| `airport-link` | 市域机场线 | 虹桥 2 号航站楼 | 4 节市域 C 型动车组（160 km/h） | `05:45–22:00`（往浦东 1 号 2 号航站楼）/ `06:40–22:55`（浦东来车终到） | 全日固定 15 分 |
 
 > 高峰时段定义为早高峰 `07:30–09:30`、晚高峰 `17:00–19:30`，夜间低谷为 `21:30–06:00`。
 
-#### 36 条枢纽公交与长三角快巴完整清单（[src/data/busSchedule.ts](../src/data/busSchedule.ts)）
+#### 35 条枢纽公交与长三角快巴完整清单（[src/data/busSchedule.ts](../src/data/busSchedule.ts)）
 
-为避免 36 条线路同时发车造成画布路面拥挤，[src/data/busSchedule.ts](../src/data/busSchedule.ts) 在 `getActiveBusScheduledTrips()` 中内置了 **`MAX_ACTIVE_BUS_TRIPS = 16` 的同屏优雅控流机制**，并按 `EAST_HUB: 4 / WEST_HUB: 7 / T1_STOP: 3` 保障三大交通场站始终均衡活跃；而在枢纽大屏与地图站点时刻表中则会完整展示全部 **36 条** 线路的实时倒计时与发车状态：
+为避免 35 条线路同时发车造成画布路面拥挤，[src/data/busSchedule.ts](../src/data/busSchedule.ts) 在 `getActiveBusScheduledTrips()` 中内置了 **`MAX_ACTIVE_BUS_TRIPS = 16` 的同屏优雅控流机制**，并按 `EAST_HUB: 4 / WEST_HUB: 7 / T1_STOP: 3` 保障三大交通场站始终均衡活跃；而在枢纽大屏与地图站点时刻表中则会完整展示全部 **35 条** 线路的实时倒计时与发车状态（原东交通中心 `机场一线` 已于 2025-11-15 正式停运，两场日间直连由市域机场线与 2 号线承接，夜间保留 `守航夜宵线`）：
 
 | 枢纽场站 ID | 场站名称 | 线路数量 | 全部线路清单 | 对应 OSM 公交走廊 |
 | :--- | :--- | :---: | :--- | :--- |
-| `EAST_HUB` | 虹桥东交通中心（T2） | **10 条** | 虹桥枢纽 4 路、虹桥枢纽 9 路、**机场一线**（直达浦东机场 ¥34）、**316 路(夜宵)**、**320 路(夜宵)**、**守航夜宵线**、**71 路 T2 线**（中运量外滩）、**941 路**、**T1-T2 免费摆渡车**、**机场环一线** | `EAST_HUB_N` / `EAST_HUB_S` |
+| `EAST_HUB` | 虹桥东交通中心（T2） | **9 条** | 虹桥枢纽 4 路、虹桥枢纽 9 路、**316 路(夜宵)**、**320 路(夜宵)**、**守航夜宵线**、**71 路 T2 线**（中运量外滩）、**941 路**、**T1-T2 免费摆渡车**、**机场环一线** | `EAST_HUB_N` / `EAST_HUB_S` |
 | `WEST_HUB` | 虹桥西交通中心（火车站 / 客运西站） | **20 条** | 虹桥枢纽 1 / 5 / 6 / 7 / 8 / 10 路、173 路、189 路区间、虹桥商务区 1 路、**835 路**、**闵行 23 路**、**320 路(夜宵·西中心)**、**虹桥商务区 2 路**、**虹练定班线**、**虹南快线**、**嘉虹线**、**示范区 1 路/毗邻快线**，以及虹桥客运西站 **长途快巴 · 苏州线**、**杭州线**、**无锡/南通线** | `WEST_HUB_N` / `WEST_HUB_S` |
 | `T1_STOP` | T1 航站楼公交站 | **6 条** | 807 路、941 路(T1 经停)、1207 路、**806 路**、**T1-T2 免费摆渡车(T1 始发)**、**91 路 / 196 路(空港一路接驳)** | `T1_STOP_N` / `T1_STOP_S` |
 
@@ -154,28 +154,30 @@ flowchart TD
 
 - **脚本路径**：[scripts/refresh-aoh-12306.mjs](../scripts/refresh-aoh-12306.mjs)
 - **自动化工作流**：[.github/workflows/refresh-hsr.yml](../.github/workflows/refresh-hsr.yml)
-- **用途**：直接串联 12306 公开接口与 `api.rail.re`，自动拉取目标日期（默认当日北京时间）上海虹桥站（`AOH`）开行的全部图定与临客车次，完成跨线双车次去重合并、历史股道/场别继承与真实复兴号/和谐号车组号补齐。
+- **用途**：直接串联 12306 公开接口与 `api.rail.re`，采用**零种子双通道全量发现机制**自动拉取目标日期（默认当日北京时间）上海虹桥站（`AOH`）开行的全部图定与临客车次（全面兼容 2026 版《列车车次编排规定》的 `G/T/K/D/C/S` 字头），完成跨线双车次去重合并、历史股道/场别继承与真实复兴号/和谐号车组号补齐。
 - **三段实时接口管线**：
-  1. **车次发现**：`https://search.12306.cn/search/v1/train/search?keyword=<CODE>&date=<YYYYMMDD>`（6 并发，批间延迟 80 ms）
-  2. **停站时刻核验**：`https://kyfw.12306.cn/otn/queryTrainInfo/query?leftTicketDTO.train_no=<TRAIN_NO>&leftTicketDTO.train_date=<YYYY-MM-DD>&rand_code=`（10 并发，提取上海虹桥到发时刻、角色 `ORIGINATING`/`TERMINATING`/`THROUGH` 与前后相邻站）
-  3. **实配车组号补齐**：`https://api.rail.re/train/<CODE>`（10 并发，3 秒超时；连续触发 10 次限流自动熔断退回历史种子车号，确保 120 天内新鲜实配车组号与 8/16 节编组精确推导）
+  1. **零种子双通道车次发现**：
+     - **通道 1A（走廊全量发现，覆盖经停/始发/终到）**：自动抓取 `kyfw.12306.cn/otn/leftTicket/init` 会话 Cookie 与动态 `CLeftTicketUrl`，遍历虹桥辐射的 **20 个骨干方向车站**（京沪/沪宁/沪苏通/沪昆/沪苏湖），按 `AOH` 精确站码过滤提取全部始发、终到及经停车次；
+     - **通道 1B（自适应前缀兜底）**：对 `https://search.12306.cn/search/v1/train/search?keyword=<PREFIX>&date=<YYYYMMDD>` 执行 `G/T/K/D/C/S` 自适应 BFS 前缀细分（遇 200 条上限自动下钻），无须依赖历史种子即可补齐全部 `上海虹桥` 始发/终到车次（即使全国调图重编车次也不会断更）。
+  2. **停站时刻核验**：`https://kyfw.12306.cn/otn/queryTrainInfo/query?leftTicketDTO.train_no=<TRAIN_NO>&leftTicketDTO.train_date=<YYYY-MM-DD>&rand_code=`（10 并发，提取上海虹桥到发时刻、角色 `ORIGINATING`/`TERMINATING`/`THROUGH` 与完整停站时刻表）
+  3. **实配车组号补齐**：`https://api.rail.re/train/<CODE>`（3 并发 + 120 ms 礼貌间隔，3.5 秒超时；连续触发 15 次限流自动熔断退回历史种子车号，确保 120 天内新鲜实配车组号与 8/16 节编组精确推导）
 - **运行命令与常用参数**：
   ```bash
   # 默认按当前上海日期全量刷新 data/sample-aoh-trains-lite.json
   node scripts/refresh-aoh-12306.mjs
 
   # 指定日期、跳过 rail.re 查车号、或仅小样本验证（受 <300 熔断保护不会覆写旧文件）
-  node scripts/refresh-aoh-12306.mjs --date=2026-12-13
+  node scripts/refresh-aoh-12306.mjs --date=2026-12-31
   node scripts/refresh-aoh-12306.mjs --skip-emu
   node scripts/refresh-aoh-12306.mjs --limit=20
   node scripts/refresh-aoh-12306.mjs --strict
   ```
 - **可靠性与安全熔断保障**：
   - **IPv4 优先**：启用 `dns.setDefaultResultOrder('ipv4first')` 规避不可达 IPv6 CDN 边缘导致的 Happy Eyeballs 假死。
-  - **`< 300` 趟安全熔断**：若本次成功提取的虹桥有效车次少于 `MIN_VALID_TRAINS = 300`，脚本自动熔断退出且**绝不覆写**仓库中现有的 [data/sample-aoh-trains-lite.json](../data/sample-aoh-trains-lite.json)（加上 `--strict` 时以非 0 退出码告警）。
+  - **`< 300` 趟安全熔断与 `--strict` 告警**：若本次成功提取的虹桥有效车次少于 `MIN_VALID_TRAINS = 300`，脚本自动熔断退出且**绝不覆写**仓库中现有的 [data/sample-aoh-trains-lite.json](../data/sample-aoh-trains-lite.json)；GitHub Actions 定时工作流默认启用 `--strict`，熔断时以非 0 退出码触发失败告警，避免静默断更。
   - **原子写盘**：先写入 `.tmp` 临时文件再 `fs.renameSync` 原子替换，防止中途崩溃破坏 JSON。
-  - **GitHub Actions 每日定时刷新**：[.github/workflows/refresh-hsr.yml](../.github/workflows/refresh-hsr.yml) 通过 `cron: '30 20 * * *'`（每天 **北京时间 04:30**）在 `ubuntu-latest` + Node 22 上运行刷新脚本；若 `git diff` 检测到数据变更则自动以 `github-actions[bot]` 提交并推送至主分支，并支持在 GitHub Actions 页面通过 `workflow_dispatch` 手动指定 `date` 与 `skip_emu` 触发。
-  - **实测产出**：`2026-12-13` 刷新产出 **615 趟**当日开行车次（177.0 KB，跨线双车次 272 趟、含真实复兴号/和谐号车组号 **327 趟**、16 节长编组 194 趟）。
+  - **GitHub Actions 每日定时刷新**：[.github/workflows/refresh-hsr.yml](../.github/workflows/refresh-hsr.yml) 通过 `cron: '30 20 * * *'`（每天 **北京时间 04:30**）在 `ubuntu-latest` + Node 22 上以 `--strict` 运行刷新脚本；若 `git diff` 检测到数据变更则自动以 `github-actions[bot]` 提交并推送至主分支，并支持在 GitHub Actions 页面通过 `workflow_dispatch` 手动指定 `date` 与 `skip_emu` 触发。
+  - **实测产出**：`2026-12-31` 刷新产出 **773 趟**当日开行车次（513.7 KB，含 `G` 325 / `T` 334 / `K` 107 / `C` 7；跨线双车次 370 趟、含真实复兴号/和谐号车组号 **360 趟**、16 节长编组 173 趟）。
 
 ### 3.4 `scripts/extract-aoh-lite.mjs` — 离线高铁时刻表清洗与跨线去重（备选）
 
@@ -221,7 +223,7 @@ flowchart TD
 1. **确定新机场的 ARP 与米制换算系数**：同步修改 [scripts/fetch-osm-hub.mjs](../scripts/fetch-osm-hub.mjs)、[scripts/fetch-osm-roads.mjs](../scripts/fetch-osm-roads.mjs) 与 [src/world/hongqiaoMap.ts](../src/world/hongqiaoMap.ts) 中的 `ARP_LAT`、`ARP_LON`、`METERS_PER_DEG_LAT`、`METERS_PER_DEG_LON`。
 2. **重设地理抓取 `BBOX` 与子区域裁剪盒**：依次执行 `node scripts/fetch-osm-hub.mjs && node scripts/fetch-osm-roads.mjs`。
 3. **切换气象 ICAO 与航班航段**：将 [vite.config.ts](../vite.config.ts)、[functions/api/metar.ts](../functions/api/metar.ts) 和 [src/data/metar.ts](../src/data/metar.ts) 中的 `ZSSS` 替换为目标机场四字码；替换 `SHA_CORRIDORS`（及 `enrichShaSnapshot.mjs` 中的航段），或用 [scripts/mergeFlightRecords.mjs](../scripts/mergeFlightRecords.mjs) 合并自己的飞行记录。
-4. **替换高铁与地面交通班表**：如需高铁站联动，可修改 [scripts/refresh-aoh-12306.mjs](../scripts/refresh-aoh-12306.mjs) 的 `STATION_NAME` / `STATION_CODE` 复用 12306 刷新管线；按目标枢纽更新 [src/data/metroSchedule.ts](../src/data/metroSchedule.ts) 与 [src/data/busSchedule.ts](../src/data/busSchedule.ts)。
+4. **替换高铁与地面交通班表**：如需高铁站联动，可修改 [scripts/refresh-aoh-12306.mjs](../scripts/refresh-aoh-12306.mjs) 的 `STATION_NAME` / `STATION_CODE` 与 `AOH_CORRIDOR_SPOKES` 复用 12306 刷新管线；按目标枢纽更新 [src/data/metroSchedule.ts](../src/data/metroSchedule.ts) 与 [src/data/busSchedule.ts](../src/data/busSchedule.ts)。
 
 ---
 
@@ -243,7 +245,7 @@ flowchart TD
 ### 4.3 教学样本快照与 API 密钥安全声明
 
 1. **教学快照禁止商用再分发**：
-   - [data/sample-sha-flights.json](../data/sample-sha-flights.json)（853 班，内置 `notice` 字段声明）与 [data/sample-aoh-trains-lite.json](../data/sample-aoh-trains-lite.json)（615 趟，12306 每日刷新快照）**仅供课堂教学、个人编程学习与非商业观景实验使用**，严禁用于任何商业再分发、转售、数据二次售卖，亦不得作为真实出行航班或铁路票务查询依据。
+   - [data/sample-sha-flights.json](../data/sample-sha-flights.json)（853 班，内置 `notice` 字段声明）与 [data/sample-aoh-trains-lite.json](../data/sample-aoh-trains-lite.json)（773 趟，12306 每日刷新快照）**仅供课堂教学、个人编程学习与非商业观景实验使用**，严禁用于任何商业再分发、转售、数据二次售卖，亦不得作为真实出行航班或铁路票务查询依据。
 2. **密钥隔离与防泄露**：
    - 个人申请的 `VARIFLIGHT_API_KEY` 与 Flightradar24 Token 仅应写入本地 `.env.local`（已被 `.gitignore` 忽略，格式见 [.env.example](../.env.example)），**绝不可硬编码进源码或提交到 Git 仓库**。
    - 在浏览器数据源面板中临时填写的密钥在 [src/data/liveSources.ts](../src/data/liveSources.ts) 中仅存入 `sessionStorage`（关闭标签页即清除，不落盘 `localStorage`），且生产环境静态部署（如 Cloudflare Pages）默认不开放计费型代理接口，仅放行免费的 `/api/metar`，从架构上杜绝额度盗刷。
