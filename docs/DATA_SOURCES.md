@@ -2,7 +2,7 @@
 
 制作微缩综合交通枢纽（如 Tiny SFO / TinySHA）最大的工程门槛往往不是前端渲染，而是**多模态真数据怎么来、如何低成本稳定复用、如何实现每日自动化刷新与个人数据融合，以及如何严守法规与开源许可边界**。
 
-本文档完整记录 TinySHA（上海虹桥国际机场 `ZSSS/SHA` + 上海虹桥火车站 `AOH` + 轨交/市域铁 + 35 条枢纽在运公交与长三角快巴 + 周边立体路网）全部 **6 大模态** 的数据来源、字段结构、省额度降级策略、[`scripts/`](../scripts/) 全部 **6 个采集/清洗/合并/刷新脚本** 与 GitHub Actions 定时工作流，以及合规红线。架构层与渲染层解析可配合阅读 [ARCHITECTURE.md](./ARCHITECTURE.md)。
+本文档完整记录 TinySHA（上海虹桥国际机场 `ZSSS/SHA` + 上海虹桥火车站 `AOH` + 轨交/市域铁 + 35 条枢纽在运公交与长三角快巴 + 周边立体路网）全部 **6 大模态** 的数据来源、字段结构、省额度降级策略、[`scripts/`](../scripts/) 全部 **7 个采集/清洗/合并/刷新脚本** 与 GitHub Actions 定时工作流，以及合规红线。架构层与渲染层解析可配合阅读 [ARCHITECTURE.md](./ARCHITECTURE.md)。
 
 ---
 
@@ -100,18 +100,19 @@ flowchart TD
 
 ---
 
-## 三、数据采集、刷新与个人合并脚本使用指南（`scripts/` 全部 6 个脚本）
+## 三、数据采集、刷新与个人合并脚本使用指南（`scripts/` 全部 7 个脚本）
 
-仓库 [`scripts/`](../scripts/) 目录下提供 **6 个零第三方依赖的纯 Node.js ESM（`.mjs`）脚本**（需 Node.js 18+，推荐 Node.js 22），完整覆盖 OSM 矢量底图抓取、12306 每日高铁刷新、离线高铁提炼、飞常准航班样本扩充与个人飞行记录 CSV 合并：
+仓库 [`scripts/`](../scripts/) 目录下提供 **7 个零第三方依赖的纯 Node.js ESM（`.mjs`）脚本**（需 Node.js 18+，推荐 Node.js 22），完整覆盖 OSM 矢量底图抓取、12306 每日高铁刷新、离线高铁提炼、AirLabs + 离线航空器库航班聚合刷新、飞常准航班样本扩充与个人飞行记录 CSV 合并：
 
 | 序号 | 脚本文件 | 用途 | 费用 / 触发方式 |
 | :---: | :--- | :--- | :--- |
 | 1 | [scripts/fetch-osm-hub.mjs](../scripts/fetch-osm-hub.mjs) | 抓取并清洗枢纽航站楼、雨棚、滑行道、70 个停机位与铁路几何 | ¥0 · 离线手动 |
 | 2 | [scripts/fetch-osm-roads.mjs](../scripts/fetch-osm-roads.mjs) | 抓取多级城市路网并通过 Dijkstra 生成 6 条公交走廊与 18 条车流线 | ¥0 · 离线手动 |
-| 3 | [scripts/refresh-aoh-12306.mjs](../scripts/refresh-aoh-12306.mjs) | **新增**：直连 12306 + `api.rail.re` 每日刷新虹桥站车次与 327+ 趟车组号 | ¥0 · 每日定时 / 手动 |
+| 3 | [scripts/refresh-aoh-12306.mjs](../scripts/refresh-aoh-12306.mjs) | 直连 12306 + `api.rail.re` 零种子每日刷新虹桥站车次与动车组号 | ¥0 · 每日定时 / 手动 |
 | 4 | [scripts/extract-aoh-lite.mjs](../scripts/extract-aoh-lite.mjs) | 离线备选：从兄弟项目全量高铁 JSON 提炼虹桥站轻量时刻表 | ¥0 · 离线手动 |
-| 5 | [scripts/enrichShaSnapshot.mjs](../scripts/enrichShaSnapshot.mjs) | 通过 VariFlight MCP 批量拉取 70 条航段扩充全天全景航班样本 | 按次计费 · 离线手动 |
-| 6 | [scripts/mergeFlightRecords.mjs](../scripts/mergeFlightRecords.mjs) | **新增**：将个人历史飞行记录 CSV 合并进虹桥样本并标注「✦ 我飞过」足迹 | ¥0 · 离线手动 |
+| 5 | [scripts/refresh-sha-flights.mjs](../scripts/refresh-sha-flights.mjs) | **新增**：AirLabs 免费 FIDS 聚合 + 现有快照合并 + OpenSky / `tar1090-db` / ADSBDB 离线机型与机龄补齐 | ¥0（免费 1,000 次/月）· 每日 2 次定时 / 手动 |
+| 6 | [scripts/enrichShaSnapshot.mjs](../scripts/enrichShaSnapshot.mjs) | 通过 VariFlight MCP 批量拉取 70 条航段扩充全天全景航班样本 | 按次计费 · 离线手动 |
+| 7 | [scripts/mergeFlightRecords.mjs](../scripts/mergeFlightRecords.mjs) | 将个人历史飞行记录 CSV 合并进虹桥样本并标注「✦ 我飞过」足迹 | ¥0 · 离线手动 |
 
 ---
 
@@ -188,7 +189,31 @@ flowchart TD
   node scripts/extract-aoh-lite.mjs
   ```
 
-### 3.5 `scripts/enrichShaSnapshot.mjs` — 飞常准全天全景航班样本扩充
+### 3.5 `scripts/refresh-sha-flights.mjs` — AirLabs 免费 FIDS 聚合与离线机型/机龄补齐
+
+- **脚本路径**：[scripts/refresh-sha-flights.mjs](../scripts/refresh-sha-flights.mjs)
+- **自动化工作流**：[.github/workflows/refresh-sha-flights.yml](../.github/workflows/refresh-sha-flights.yml)
+- **用途**：以 **¥0 免费额度**（AirLabs 免费 1,000 次/月）按机场维度拉取上海虹桥（`SHA`）进出港时刻与机型，与现有 [data/sample-sha-flights.json](../data/sample-sha-flights.json) 智能合并，并通过 **OpenSky CSV + `tar1090-db`（Mictronics ODC-By 1.0）+ ADSBDB + ICAO Doc 8643** 五级免费管线离线补齐机型、完整型号与机龄。
+- **三段混合管线**：
+  1. **AirLabs FIDS 班表拉取（可选，需 `AIRLABS_API_KEY`）**：调用 `https://airlabs.co/api/v9/schedules?dep_iata=SHA` 与 `arr_iata=SHA`（仅 2 次请求/轮；可选 `--with-routes` 叠加 `/routes` +2 次请求补齐季节执飞机型），自动过滤代码共享航班（`cs_flight_iata` / `cs_airline_iata`）。
+  2. **智能快照合并**：按 `direction:FLIGHT_NUMBER` 合并，刷新时刻、状态、登机口与机型变动（避免泛化 `A320` 覆盖已有细分 `A20N`），同时**无损保留**历史快照中的机尾号（`registration`）、机龄（`aircraftAge`）、停机位（`standGate`）、值机岛（`checkinTable`）、中文航司/机场名与个人飞行足迹（`myFlownCount` / `myLastFlownDate`）；AirLabs 约 10 小时滚动窗口外的旧航班自动保留并对齐日期前缀，配合 GitHub Actions 每日 **06:30 / 15:30 CST** 两轮刷新（4 次/天 ≈ **120 次/月**）即可覆盖全天 24 小时。
+  3. **五级免费机型/机龄补齐（¥0 免付费 Key）**：
+     - 快照内同机号复用记忆 → **OpenSky Aircraft Database CSV**（支持 `--opensky-csv=<path>` 或 `--fetch-opensky`，由 `built` / `firstflightdate` 精确推算 `aircraftAge`） → **`tar1090-db` Mictronics 离线 gzip CSV**（自动缓存至 `.cache/aircraft-db/`，实测命中虹桥 **345 / 376 = 91.8%** 注册号） → **ADSBDB 免费 API**（`api.adsbdb.com/v0/aircraft/<reg>` 按需低速补全） → 内置 **ICAO Doc 8643** 标准型号映射。
+- **运行命令**：
+  ```bash
+  # 在 .env.local 配置 AIRLABS_API_KEY 后执行全量聚合 + 离线补齐（无 Key 时自动仅跑离线补齐）
+  node scripts/refresh-sha-flights.mjs
+
+  # 仅跑离线机型/机龄补齐（¥0 免任何 Key）
+  node scripts/refresh-sha-flights.mjs --skip-airlabs --dry-run
+
+  # 叠加 AirLabs /routes 与本地 OpenSky CSV 精确计算新交付机龄
+  node scripts/refresh-sha-flights.mjs --with-routes --opensky-csv=/path/to/aircraft-database-complete.csv
+  ```
+- **GitHub Actions 启用方式**：在仓库 **Settings → Secrets and variables → Actions** 中添加 `AIRLABS_API_KEY` 后，[.github/workflows/refresh-sha-flights.yml](../.github/workflows/refresh-sha-flights.yml) 即会在每日 06:30 / 15:30 CST 自动拉取合并并提交；未配置 Secret 时定时任务静默跳过不报错。
+- **离线航空器库署名**：`tar1090-db` 离线机型与注册号数据衍生自 Mictronics Aircraft Database（`https://www.mictronics.de/aircraft-database/`，Open Data Commons Attribution License v1.0，via `wiedehopf/tar1090-db`）；OpenSky 航空器库遵循 CC BY-SA。
+
+### 3.6 `scripts/enrichShaSnapshot.mjs` — 飞常准全天全景航班样本扩充
 
 - **脚本路径**：[scripts/enrichShaSnapshot.mjs](../scripts/enrichShaSnapshot.mjs)
 - **用途**：在已有 14 条核心干线快照基础上，通过 VariFlight MCP 批量拉取其余 **70 条航段**（合计覆盖 84 条单向航段 / 40 个基础通航机场），构建覆盖虹桥全天进出港、T1 国际/港澳台航点与国内主要干线的静态基础样本。
@@ -200,7 +225,7 @@ flowchart TD
   ```
 - **关键工程特性**：航段互斥防重、5 并发分批与配额熔断（遇 `余额` / `quota` / `402` / `403` 自动保存已拉取数据并中止）、无 `eval` 递归下降 `parsePythonLiteral` 解析、过滤代码共享（`ShareFlag === '1'`）与注册号规范化。
 
-### 3.6 `scripts/mergeFlightRecords.mjs` — 个人历史飞行记录 CSV 合并与足迹标注
+### 3.7 `scripts/mergeFlightRecords.mjs` — 个人历史飞行记录 CSV 合并与足迹标注
 
 - **脚本路径**：[scripts/mergeFlightRecords.mjs](../scripts/mergeFlightRecords.mjs)
 - **用途**：将个人导出的历史飞行记录 CSV（如航旅纵横 / 飞常准导出格式）合并进 [data/sample-sha-flights.json](../data/sample-sha-flights.json)，为自己曾经乘坐过的虹桥进出港航班打上 `myFlownCount`（乘坐次数）与 `myLastFlownDate`（最近日期）足迹标记，并对样本中原本缺失的历史虹桥航班自动补全符合 `VariFlightRecord` 规范的记录。
@@ -216,7 +241,7 @@ flowchart TD
   3. **确定性补全**：对样本中已存在的航班直接写入足迹字段；对样本中未覆盖的历史航班（如新增通航点 **大理 `DLU`**、**柳州 `LZH`**），基于 FNV-1a 32-bit 稳定哈希确定性分配航司主力机型、不冲突的 `B-XXXX` 注册号（主动避让 `B-919A` 等特绘机号）、对应航站楼（春秋 `9C` 归 `T1`，其余归 `T2`）及廊桥机位与值机岛。
   4. **仓库实测结果**：融合 `flight-records.csv` 中的 **252 条**虹桥历史记录（去重 **173 个**虹桥进出港航班），在原有基础全景样本上补齐 76 班缺失航线至 **853 班**（760.4 KB），通航机场扩展至 **42 个**，并在前端联动 FIDS **「✦ 我飞过」** 一键筛选、`✦ 飞过×N` 徽章、画布标牌星标 `✦`、详情卡「我的飞行足迹」与 `⌘K` 搜索。
 
-### 3.7 想复刻其他机场 / 枢纽？改参速查清单
+### 3.8 想复刻其他机场 / 枢纽？改参速查清单
 
 如果想基于 TinySHA 制作自己的 **TinyPEK（北京首都） / TinyCAN（广州白云） / TinyTFU（成都天府）**，按以下 4 步修改即可直接重跑管线（详细实战见 [REPLICATION_GUIDE.md](./REPLICATION_GUIDE.md)）：
 

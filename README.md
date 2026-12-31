@@ -93,13 +93,16 @@ npm run dev
 浏览器打开 `http://localhost:5173/`。  
 未配置任何商业 Key 时，系统会自动加载项目内置的 **853 班虹桥单日全景航班样本**（[data/sample-sha-flights.json](./data/sample-sha-flights.json)，含出港 429 班 / 进港 424 班、42 个通航机场、44 班 C919 与 173 班个人飞行足迹标注）+ **773 趟上海虹桥站当日高铁时刻表**（[data/sample-aoh-trains-lite.json](./data/sample-aoh-trains-lite.json)）+ **35 条枢纽在运公交与长三角快巴** + **实时 `ZSSS` METAR 气象**，零费用开箱即看。
 
-### 3. （可选）导入你自己的飞行记录 CSV / 手动刷新 12306 高铁时刻表
+### 3. （可选）导入个人飞行 CSV / 刷新 12306 高铁或 AirLabs 虹桥航班
 ```bash
 # 将个人历史飞行记录 CSV 合并进虹桥航班样本，标注「✦ 我飞过」足迹
 node scripts/mergeFlightRecords.mjs /path/to/flight-records.csv
 
 # 手动从 12306 + rail.re 刷新当日上海虹桥站（AOH）高铁车次与动车组号
 node scripts/refresh-aoh-12306.mjs
+
+# AirLabs 免费 FIDS 聚合 + OpenSky/tar1090-db/ADSBDB 离线机型机龄补齐（无 Key 自动仅跑离线补齐）
+node scripts/refresh-sha-flights.mjs
 ```
 详细字段格式与参数说明请见 [DATA_SOURCES.md](./docs/DATA_SOURCES.md) 与 [REPLICATION_GUIDE.md](./docs/REPLICATION_GUIDE.md)。
 
@@ -159,13 +162,14 @@ tinysha/
 ├── .github/
 │   └── workflows/
 │       ├── ci.yml                      # GitHub Actions CI：类型检查、Vitest 单测与生产构建
-│       └── refresh-hsr.yml             # 每日北京时间 04:30 自动刷新 12306 虹桥站高铁时刻表并提交推送
+│       ├── refresh-hsr.yml             # 每日北京时间 04:30 自动刷新 12306 虹桥站高铁时刻表并提交推送
+│       └── refresh-sha-flights.yml     # 每日 06:30 / 15:30 CST 通过 AirLabs + 离线航空器库聚合刷新虹桥航班快照
 ├── data/
 │   ├── sample-aoh-trains-lite.json     # 773 趟上海虹桥站（AOH）12306 每日刷新跨线复兴号/和谐号时刻表
 │   └── sample-sha-flights.json         # 853 班虹桥单日全景航班样本（含 173 班个人飞行足迹，仅供教学实验）
 ├── docs/
 │   ├── ARCHITECTURE.md                 # 系统架构、坐标投影、18 层渲染管线、10 态状态机、12306 定时架构与 BFF 安全
-│   ├── DATA_SOURCES.md                 # 6 大多模态数据源、6 个采集/合并/刷新脚本、35 条公交清单、策略 B 与合规边界
+│   ├── DATA_SOURCES.md                 # 6 大多模态数据源、7 个采集/合并/刷新脚本、35 条公交清单、策略 B 与合规边界
 │   ├── REPLICATION_GUIDE.md            # 从 0 到 1 复刻指南、导入飞行 CSV、12306 定时刷新与“换一座机场”改造清单
 │   └── USER_GUIDE.md                   # 纯直读观景操作手册：3 分钟上手 6 大功能、界面分区、快捷键与 FAQ
 ├── functions/
@@ -177,7 +181,8 @@ tinysha/
 │   ├── fetch-osm-hub.mjs               # 从 OpenStreetMap 提取航站楼、雨棚、滑行道与铁路几何
 │   ├── fetch-osm-roads.mjs             # 从 OpenStreetMap 提取多级高架、主次干道与公交走廊几何
 │   ├── mergeFlightRecords.mjs          # 将个人历史飞行记录 CSV 合并进虹桥航班样本并标注「我飞过」足迹
-│   └── refresh-aoh-12306.mjs           # 直连 12306 + rail.re 零种子刷新当日虹桥站车次与动车组号（带 <300 熔断）
+│   ├── refresh-aoh-12306.mjs           # 直连 12306 + rail.re 零种子刷新当日虹桥站车次与动车组号（带 <300 熔断）
+│   └── refresh-sha-flights.mjs         # AirLabs FIDS 聚合 + 现有快照合并 + OpenSky/tar1090-db/ADSBDB 离线机型机龄补齐
 ├── server/
 │   └── variflightProxy.ts              # 飞常准 MCP 代理、无 eval Python 字面量解析器、磁盘与 LRU 缓存
 ├── src/

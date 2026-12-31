@@ -1,0 +1,107 @@
+name: Refresh SHA Flight Schedule (AirLabs + Offline Aircraft DB)
+
+on:
+  schedule:
+    # Twice daily to cover AirLabs' ~10h rolling window across a full 24h day:
+    # 06:30 CST (UTC 22:30) and 15:30 CST (UTC 07:30) -> 4 API calls/day (~120/mo, within 1,000/mo free tier)
+    - cron: '30 22 * * *'
+    - cron: '30 7 * * *'
+  workflow_dispatch:
+    inputs:
+      date:
+        description: 'Target date (YYYY-MM-DD, leave empty for today CST)'
+        required: false
+        default: ''
+      with_routes:
+        description: 'Also query AirLabs /routes (+2 calls) for seasonal aircraft hints'
+        required: false
+        type: boolean
+        default: false
+      skip_airlabs:
+        description: 'Skip AirLabs API and run offline OpenSky/tar1090-db/ADSBDB enrichment only'
+        required: false
+        type: boolean
+        default: false
+      fetch_opensky:
+        description: 'Attempt to download OpenSky monthly aircraft CSV for aircraftAge lookup'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh-sha-flights
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    name: Refresh SHA Flights Snapshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Compute weekly cache key
+        id: cache-week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache offline aircraft metadata DB
+        uses: actions/cache@v4
+        with:
+          path: .cache/aircraft-db
+          key: aircraft-db-${{ runner.os }}-${{ steps.cache-week.outputs.week }}
+          restore-keys: |
+            aircraft-db-${{ runner.os }}-
+
+      - name: Refresh SHA flights & enrich aircraft metadata
+        env:
+          AIRLABS_API_KEY: ${{ secrets.AIRLABS_API_KEY }}
+          INPUT_DATE: ${{ inputs.date }}
+          INPUT_WITH_ROUTES: ${{ inputs.with_routes }}
+          INPUT_SKIP_AIRLABS: ${{ inputs.skip_airlabs }}
+          INPUT_FETCH_OPENSKY: ${{ inputs.fetch_opensky }}
+        run: |
+          if [ -z "$AIRLABS_API_KEY" ] && [ "$INPUT_SKIP_AIRLABS" != "true" ] && [ "${{ github.event_name }}" = "schedule" ]; then
+            echo "AIRLABS_API_KEY secret is not configured; skipping scheduled AirLabs refresh."
+            echo "Add AIRLABS_API_KEY in Repository Settings -> Secrets and variables -> Actions to enable."
+            exit 0
+          fi
+
+          ARGS=("--strict")
+          if [ -n "$INPUT_DATE" ]; then
+            ARGS+=("--date=$INPUT_DATE")
+          fi
+          if [ "$INPUT_SKIP_AIRLABS" = "true" ]; then
+            ARGS+=("--skip-airlabs")
+          elif [ -n "$AIRLABS_API_KEY" ]; then
+            ARGS+=("--require-airlabs")
+          fi
+          if [ "$INPUT_WITH_ROUTES" = "true" ]; then
+            ARGS+=("--with-routes")
+          fi
+          if [ "$INPUT_FETCH_OPENSKY" = "true" ]; then
+            ARGS+=("--fetch-opensky")
+          fi
+
+          node scripts/refresh-sha-flights.mjs "${ARGS[@]}"
+
+      - name: Commit and push updated flight snapshot
+        run: |
+          if git diff --quiet data/sample-sha-flights.json; then
+            echo "No flight snapshot changes detected; skipping commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/sample-sha-flights.json
+          git commit -m "chore(data): refresh SHA flight snapshot via AirLabs & aircraft DB"
+          git push
